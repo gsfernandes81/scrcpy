@@ -6,6 +6,7 @@
 #include <libavdevice/avdevice.h>
 #include <libavformat/avformat.h>
 #include <libavutil/audio_fifo.h>
+#include <libavutil/samplefmt.h>
 #include <libavutil/time.h>
 #include <libswresample/swresample.h>
 #include <inttypes.h>
@@ -27,6 +28,67 @@ static const char *detect_audio_format(void) {
     // Linux and others
     return "alsa";
 #endif
+}
+
+// Prefer S16 (libopus), otherwise use the first format supported by the encoder
+// (the native FFmpeg Opus encoder only supports FLTP)
+static enum AVSampleFormat
+select_encoder_sample_fmt(const AVCodec *codec, AVCodecContext *ctx) {
+    const enum AVSampleFormat *fmts = NULL;
+#if LIBAVCODEC_VERSION_INT >= AV_VERSION_INT(61, 13, 100)
+    int count = 0;
+    if (avcodec_get_supported_config(ctx, codec, AV_CODEC_CONFIG_SAMPLE_FORMAT,
+                                     0, (const void **) &fmts, &count) < 0
+            || !count) {
+        fmts = NULL;
+    }
+#else
+    (void) ctx;
+    fmts = codec->sample_fmts;
+#endif
+    if (!fmts) {
+        // Unknown, keep the historical default
+        return AV_SAMPLE_FMT_S16;
+    }
+    for (const enum AVSampleFormat *f = fmts; *f != AV_SAMPLE_FMT_NONE; ++f) {
+        if (*f == AV_SAMPLE_FMT_S16) {
+            return AV_SAMPLE_FMT_S16;
+        }
+    }
+    return fmts[0];
+}
+
+// Resample into the FIFO, with a conversion buffer large enough for all the
+// available output (so that swr never buffers samples internally, which
+// would accumulate latency when input frames are larger than Opus frames)
+static int
+resample_to_fifo(SwrContext *swr_ctx, AVAudioFifo *fifo,
+                 const uint8_t **in, int in_count, uint8_t ***buf,
+                 int *buf_capacity, int channels, enum AVSampleFormat fmt) {
+    int needed = swr_get_out_samples(swr_ctx, in_count);
+    if (needed < 0) {
+        return needed;
+    }
+    if (needed > *buf_capacity) {
+        if (*buf) {
+            av_freep(&(*buf)[0]);
+            av_freep(buf);
+        }
+        *buf_capacity = 0;
+        if (av_samples_alloc_array_and_samples(buf, NULL, channels, needed,
+                                               fmt, 0) < 0) {
+            return AVERROR(ENOMEM);
+        }
+        *buf_capacity = needed;
+    }
+
+    int out_samples = swr_convert(swr_ctx, *buf, *buf_capacity, in, in_count);
+    if (out_samples > 0
+            && av_audio_fifo_write(fifo, (void **) *buf, out_samples)
+                < out_samples) {
+        return AVERROR(ENOMEM);
+    }
+    return out_samples;
 }
 
 // Parse audio source to determine if it's a file or device
@@ -154,6 +216,8 @@ sc_microphone_run(void *data) {
     AVFrame *in_frame = NULL;
     AVFrame *out_frame = NULL;
     AVAudioFifo *fifo = NULL;
+    uint8_t **conv_buf = NULL;
+    int conv_buf_capacity = 0;
 
     if (is_file) {
         // Open audio file (MP3, OGG, WAV, etc.)
@@ -173,7 +237,16 @@ sc_microphone_run(void *data) {
             goto cleanup;
         }
 
-        if (avformat_open_input(&fmt_ctx, input_path, input_format, NULL) < 0) {
+        AVDictionary *input_opts = NULL;
+#ifdef _WIN32
+        // By default, dshow uses the device buffer size (typically 500ms),
+        // which adds that much latency to the microphone
+        av_dict_set(&input_opts, "audio_buffer_size", "50", 0);
+#endif
+        int r = avformat_open_input(&fmt_ctx, input_path, input_format,
+                                    &input_opts);
+        av_dict_free(&input_opts);
+        if (r < 0) {
             LOGE("Could not open audio device '%s'", input_path);
             goto cleanup;
         }
@@ -222,13 +295,22 @@ sc_microphone_run(void *data) {
         goto cleanup;
     }
 
-    opus_ctx->sample_fmt = AV_SAMPLE_FMT_S16; // Opus uses 16-bit PCM
+    opus_ctx->sample_fmt = select_encoder_sample_fmt(opus_codec, opus_ctx);
     opus_ctx->sample_rate = 48000;            // Opus standard sample rate
     opus_ctx->ch_layout = (AVChannelLayout)AV_CHANNEL_LAYOUT_STEREO;
     opus_ctx->bit_rate = 128000; // 128 kbps
 
+    if (opus_codec->capabilities & AV_CODEC_CAP_EXPERIMENTAL) {
+        // The native FFmpeg Opus encoder is only selected when FFmpeg is built
+        // without libopus
+        LOGW("Using the experimental FFmpeg Opus encoder (FFmpeg built without "
+             "libopus), expect high microphone latency");
+        opus_ctx->strict_std_compliance = FF_COMPLIANCE_EXPERIMENTAL;
+    }
+
+    LOGD("Opus encoder: %s", opus_codec->name);
     if (avcodec_open2(opus_ctx, opus_codec, NULL) < 0) {
-        LOGE("Could not open Opus encoder");
+        LOGE("Could not open Opus encoder '%s'", opus_codec->name);
         goto cleanup;
     }
     LOGD("opus_ctx->frame_size = %d", opus_ctx->frame_size);
@@ -288,6 +370,7 @@ sc_microphone_run(void *data) {
     // Each Opus frame is opus_ctx->frame_size samples at opus_ctx->sample_rate
     int64_t start_time = -1;
     int64_t opus_frames_sent = 0;
+    int64_t next_pts = 0;
     // Calculate frame duration in microseconds: (frame_size / sample_rate) * 1000000
     int64_t opus_frame_duration_us = (opus_ctx->frame_size * 1000000LL) / opus_ctx->sample_rate;
 
@@ -326,21 +409,33 @@ sc_microphone_run(void *data) {
         while (avcodec_receive_frame(in_codec_ctx, in_frame) >= 0) {
             // Resample to Opus format
             int out_samples =
-                    swr_convert(swr_ctx, (uint8_t **)out_frame->data, opus_ctx->frame_size,
-                                            (const uint8_t **)in_frame->data, in_frame->nb_samples);
+                    resample_to_fifo(swr_ctx, fifo,
+                                     (const uint8_t **) in_frame->data,
+                                     in_frame->nb_samples, &conv_buf,
+                                     &conv_buf_capacity,
+                                     opus_ctx->ch_layout.nb_channels,
+                                     opus_ctx->sample_fmt);
 
             if (out_samples <= 0)
                 continue;
 
-            av_audio_fifo_write(fifo, (void **)out_frame->data, out_samples);
-
             while (av_audio_fifo_size(fifo) >= opus_ctx->frame_size) {
+                // The encoder may keep a reference to the previous frame
+                // (the native Opus encoder does), so never overwrite it
+                out_frame->nb_samples = opus_ctx->frame_size;
+                if (av_frame_make_writable(out_frame) < 0) {
+                    LOGE("Could not make frame writable");
+                    should_stop = true;
+                    break;
+                }
                 av_audio_fifo_read(fifo, (void **)out_frame->data,
                            opus_ctx->frame_size);
 
-                out_frame->nb_samples = opus_ctx->frame_size;
-                out_frame->pts = av_rescale_q(in_frame->pts, in_codec_ctx->time_base,
-                                                                            opus_ctx->time_base);
+                // Monotonic pts in samples (the encoder time base is
+                // 1/sample_rate), several Opus frames may come from the same
+                // input frame
+                out_frame->pts = next_pts;
+                next_pts += opus_ctx->frame_size;
 
                 // Encode to Opus
                 if (avcodec_send_frame(opus_ctx, out_frame) < 0)
@@ -400,12 +495,11 @@ sc_microphone_run(void *data) {
         // Flush the decoder
         avcodec_send_packet(in_codec_ctx, NULL);
         while (avcodec_receive_frame(in_codec_ctx, in_frame) >= 0) {
-            int out_samples =
-                    swr_convert(swr_ctx, (uint8_t **)out_frame->data, opus_ctx->frame_size,
-                                            (const uint8_t **)in_frame->data, in_frame->nb_samples);
-            if (out_samples > 0) {
-                av_audio_fifo_write(fifo, (void **)out_frame->data, out_samples);
-            }
+            resample_to_fifo(swr_ctx, fifo, (const uint8_t **) in_frame->data,
+                             in_frame->nb_samples, &conv_buf,
+                             &conv_buf_capacity,
+                             opus_ctx->ch_layout.nb_channels,
+                             opus_ctx->sample_fmt);
         }
 
         // Flush any remaining audio in the FIFO
@@ -415,8 +509,14 @@ sc_microphone_run(void *data) {
                 samples_to_read = opus_ctx->frame_size;
             }
 
+            out_frame->nb_samples = opus_ctx->frame_size;
+            if (av_frame_make_writable(out_frame) < 0) {
+                break;
+            }
             av_audio_fifo_read(fifo, (void **)out_frame->data, samples_to_read);
             out_frame->nb_samples = samples_to_read;
+            out_frame->pts = next_pts;
+            next_pts += samples_to_read;
 
             if (avcodec_send_frame(opus_ctx, out_frame) >= 0) {
                 while (avcodec_receive_packet(opus_ctx, out_pkt) >= 0) {
@@ -472,6 +572,10 @@ sc_microphone_run(void *data) {
 
 cleanup:
     // Cleanup all resources in reverse order of allocation
+    if (conv_buf) {
+        av_freep(&conv_buf[0]);
+        av_freep(&conv_buf);
+    }
     if (fifo) {
         av_audio_fifo_free(fifo);
     }

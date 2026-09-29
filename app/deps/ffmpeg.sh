@@ -89,6 +89,21 @@ else
             --enable-outdev=v4l2
             --enable-encoder=rawvideo
         )
+    elif [[ "$HOST" == win* ]]
+    then
+        # Client audio forwarding (--client-audio-source) captures the
+        # microphone via the DirectShow input device and encodes it to Opus.
+        # dshow may output PCM as u8, s16le or s32le depending on the device.
+        # The native FFmpeg Opus encoder is experimental (and adds a lot of
+        # latency), so use libopus (built by libopus.sh).
+        conf+=(
+            --enable-avdevice
+            --enable-indev=dshow
+            --enable-libopus
+            --enable-encoder=libopus
+            --enable-decoder=pcm_u8
+            --enable-decoder=pcm_s32le
+        )
     else
         # libavdevice is only used for V4L2 on Linux
         conf+=(
@@ -143,3 +158,17 @@ fi
 
 make -j
 make install
+
+if [[ "$HOST" == win* ]]
+then
+    # configure silently drops components whose dependencies are missing (e.g.
+    # dshow.h), which would build a scrcpy without working client audio
+    for component in CONFIG_AVDEVICE CONFIG_DSHOW_INDEV CONFIG_LIBOPUS_ENCODER
+    do
+        if ! grep -q "^#define $component 1$" config.h config_components.h
+        then
+            echo "ERROR: FFmpeg built without $component" >&2
+            exit 1
+        fi
+    done
+fi
