@@ -7,6 +7,11 @@ internet:
 - **Apps**: list the phone apps (with their icons) and open any of them in its
   own window (a scrcpy virtual display). "Add to Start" creates a Start menu
   shortcut for an app.
+- **Seamless opening**: a window appears immediately (from the Start menu or
+  the main window), with the app icon and progress, exactly where the scrcpy
+  window will be. Once scrcpy shows the app, its window is placed over it and
+  the splash disappears, so the splash seems to turn into the app. If the
+  phone is locked, the PIN is asked in that same window.
 - **Unlocking**: if the phone is locked when an app is opened, the launcher
   unlocks it by typing its PIN/password into the lock screen (over adb), then
   opens the app and locks the phone again: the app window keeps working while
@@ -34,11 +39,14 @@ Command line (used by the Start menu shortcuts):
 ```
 scrcpy-launcher.exe                                  # main window
 scrcpy-launcher.exe --open-app com.whatsapp --name WhatsApp
+scrcpy-launcher.exe --phone-screen                   # the phone screen itself
 scrcpy-launcher.exe --call-audio                     # main window, call audio started
 ```
 
 Settings are stored in `%APPDATA%\scrcpy-launcher\config.json`, the app list,
 icons and scrcpy logs in `%LOCALAPPDATA%\scrcpy-launcher`.
+`logs\timing.log` there records how long each step of opening an app took
+(connecting, checking the lock/unlocking, until the scrcpy window is shown).
 
 The app list and icons are exported by `scrcpy-server` itself (the
 `export_app_icons=<dir>` server option added by this fork).

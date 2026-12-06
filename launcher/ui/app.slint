@@ -504,83 +504,131 @@ export component MainWindow inherits Window {
     }
 }
 
-// Small window shown while opening an app from a Start menu shortcut
-export component ProgressWindow inherits Window {
-    title: "scrcpy";
+// Shown immediately when opening an app, at the size and position of the
+// app window, then replaced by the scrcpy window. Also asks for the phone PIN.
+export component SplashWindow inherits Window {
+    title: app-name + " (" + phone-name + ")";
     icon: @image-url("../../app/data/scrcpy.png");
-    width: 440px;
-    height: is-error ? 220px : 110px;
-    always-on-top: true;
-    in property <string> message: "Connecting...";
-    in property <bool> is-error;
-    callback dismiss();
-    VerticalLayout {
-        padding: 18px;
-        spacing: 12px;
-        HorizontalLayout {
-            spacing: 12px;
-            vertical-stretch: 1;
-            if !is-error: Spinner { indeterminate: true; width: 24px; height: 24px; y: (parent.height - self.height) / 2; }
-            Text {
-                text: message;
-                wrap: word-wrap;
-                vertical-alignment: is-error ? top : center;
-                horizontal-stretch: 1;
-                color: is-error ? #d1242f : Palette.foreground;
-            }
-        }
-        HorizontalLayout {
-            alignment: end;
-            vertical-stretch: 0;
-            Button { text: is-error ? "Close" : "Cancel"; clicked => { dismiss(); } }
-        }
-    }
-}
-
-// Asks for the phone PIN when the phone is locked
-export component UnlockWindow inherits Window {
-    title: "Unlock " + phone-name;
-    icon: @image-url("../../app/data/scrcpy.png");
-    width: 420px;
-    always-on-top: true;
+    background: Palette.background;
     in property <string> phone-name: "Phone";
     in property <string> app-name;
-    in property <string> error;
+    in property <image> app-icon;
+    in property <bool> has-icon;
+    in property <string> initial;
+    // "progress", "pin" or "error"
+    in property <string> state: "progress";
+    in property <string> message: "Connecting...";
+    in property <string> pin-error;
     in-out property <string> pin;
     in-out property <bool> remember: true;
-    callback submit();
+    callback submit-pin();
     callback cancel();
+    callback retry();
     forward-focus: pin-input;
+    public function focus-pin() {
+        pin-input.focus();
+    }
+
     VerticalLayout {
-        padding: 20px;
-        spacing: 12px;
+        alignment: center;
+        spacing: 18px;
+        padding: 24px;
+
         HorizontalLayout {
-            spacing: 12px;
-            Image {
-                source: @image-url("icons/lock.svg");
-                width: 28px;
-                height: 28px;
-                colorize: Palette.accent-background;
+            alignment: center;
+            Rectangle {
+                width: 96px;
+                height: 96px;
+                border-radius: 24px;
+                background: has-icon ? transparent : Palette.accent-background;
+                if has-icon: Image { source: app-icon; width: 96px; height: 96px; image-rendering: smooth; }
+                if !has-icon: Text {
+                    text: initial;
+                    color: Palette.accent-foreground;
+                    font-size: 42px;
+                    font-weight: 600;
+                }
             }
-            VerticalLayout {
+        }
+        Text { text: app-name; font-size: 22px; font-weight: 600; horizontal-alignment: center; }
+
+        if state == "progress": VerticalLayout {
+            spacing: 14px;
+            HorizontalLayout {
                 alignment: center;
-                Text { text: phone-name + " is locked"; font-size: 16px; font-weight: 600; }
-                Hint { text: app-name != "" ? "Enter its PIN or password to open " + app-name + "." : "Enter its PIN or password."; }
+                Spinner { indeterminate: true; width: 28px; height: 28px; }
+            }
+            Text {
+                text: message;
+                horizontal-alignment: center;
+                color: Palette.foreground.transparentize(0.3);
+            }
+            HorizontalLayout {
+                alignment: center;
+                Button { text: "Cancel"; clicked => { cancel(); } }
             }
         }
-        if error != "": Text { text: error; color: #d1242f; wrap: word-wrap; }
-        pin-input := LineEdit {
-            text <=> pin;
-            input-type: password;
-            placeholder-text: "PIN or password";
-            accepted => { submit(); }
+
+        if state == "error": VerticalLayout {
+            spacing: 14px;
+            HorizontalLayout {
+                alignment: center;
+                Text {
+                    text: message;
+                    color: #d1242f;
+                    wrap: word-wrap;
+                    horizontal-alignment: center;
+                    max-width: 520px;
+                }
+            }
+            HorizontalLayout {
+                alignment: center;
+                spacing: 8px;
+                Button { text: "Close"; clicked => { cancel(); } }
+                Button { text: "Try again"; primary: true; clicked => { retry(); } }
+            }
         }
-        CheckBox { text: "Remember on this computer (Windows Credential Manager)"; checked <=> remember; }
+
         HorizontalLayout {
-            alignment: end;
-            spacing: 8px;
-            Button { text: "Cancel"; clicked => { cancel(); } }
-            Button { text: "Unlock"; primary: true; enabled: pin != ""; clicked => { submit(); } }
+            alignment: center;
+            // the PIN input must exist for forward-focus, hide it when unused
+            VerticalLayout {
+                visible: state == "pin";
+                width: state == "pin" ? 340px : 0px;
+                height: state == "pin" ? self.preferred-height : 0px;
+                spacing: 12px;
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 8px;
+                    Image {
+                        source: @image-url("icons/lock.svg");
+                        width: 18px;
+                        height: 18px;
+                        y: (parent.height - self.height) / 2;
+                        colorize: Palette.accent-background;
+                    }
+                    Text { text: phone-name + " is locked"; font-size: 15px; font-weight: 600; }
+                }
+                if pin-error != "": Text {
+                    text: pin-error;
+                    color: #d1242f;
+                    wrap: word-wrap;
+                    horizontal-alignment: center;
+                }
+                pin-input := LineEdit {
+                    text <=> pin;
+                    input-type: password;
+                    placeholder-text: "PIN or password";
+                    accepted => { submit-pin(); }
+                }
+                CheckBox { text: "Remember on this computer"; checked <=> remember; }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    Button { text: "Cancel"; clicked => { cancel(); } }
+                    Button { text: "Unlock"; primary: true; enabled: pin != ""; clicked => { submit-pin(); } }
+                }
+            }
         }
     }
 }
