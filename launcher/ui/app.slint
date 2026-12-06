@@ -1,0 +1,477 @@
+import { Button, LineEdit, ListView, CheckBox, ComboBox, SpinBox, Switch, Spinner, Palette, ScrollView } from "std-widgets.slint";
+
+export struct AppRow {
+    name: string,
+    package: string,
+    icon: image,
+    has-icon: bool,
+    initial: string,
+    in-start: bool,
+}
+
+component Card inherits Rectangle {
+    background: Palette.alternate-background;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Palette.border;
+}
+
+component SectionTitle inherits Text {
+    font-size: 15px;
+    font-weight: 600;
+}
+
+component Hint inherits Text {
+    font-size: 12px;
+    color: Palette.foreground.transparentize(0.35);
+    wrap: word-wrap;
+}
+
+component NavItem inherits Rectangle {
+    in property <string> label;
+    in property <string> glyph;
+    in property <bool> selected;
+    callback clicked();
+    height: 40px;
+    border-radius: 6px;
+    background: selected ? Palette.selection-background.transparentize(0.6)
+        : touch.has-hover ? Palette.foreground.transparentize(0.94) : transparent;
+    Rectangle {
+        x: 0;
+        width: 3px;
+        height: 16px;
+        border-radius: 2px;
+        background: selected ? Palette.accent-background : transparent;
+    }
+    HorizontalLayout {
+        padding-left: 14px;
+        spacing: 10px;
+        Text { text: glyph; font-size: 16px; vertical-alignment: center; width: 20px; }
+        Text { text: label; font-size: 14px; vertical-alignment: center; font-weight: selected ? 600 : 400; }
+    }
+    touch := TouchArea { clicked => { root.clicked(); } }
+}
+
+component AppItem inherits Rectangle {
+    in property <AppRow> app;
+    callback open();
+    callback toggle-start();
+    height: 60px;
+    border-radius: 6px;
+    background: touch.has-hover ? Palette.foreground.transparentize(0.95) : transparent;
+    touch := TouchArea {
+        double-clicked => { root.open(); }
+    }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 14px;
+        alignment: stretch;
+        Rectangle {
+            width: 40px;
+            height: 40px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 10px;
+            background: app.has-icon ? transparent : Palette.accent-background;
+            Image {
+                source: app.icon;
+                visible: app.has-icon;
+                width: 40px;
+                height: 40px;
+                image-rendering: smooth;
+            }
+            Text {
+                visible: !app.has-icon;
+                text: app.initial;
+                color: Palette.accent-foreground;
+                font-size: 18px;
+                font-weight: 600;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Text { text: app.name; font-size: 14px; font-weight: 600; overflow: elide; }
+            Text { text: app.package; font-size: 11px; color: Palette.foreground.transparentize(0.45); overflow: elide; }
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                text: app.in-start ? "In Start menu" : "Add to Start";
+                checkable: false;
+                clicked => { root.toggle-start(); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Button {
+                text: "Open";
+                primary: true;
+                clicked => { root.open(); }
+            }
+        }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: phone-name + " - scrcpy";
+    icon: @image-url("../../app/data/scrcpy.png");
+    preferred-width: 820px;
+    preferred-height: 640px;
+    min-width: 640px;
+    min-height: 460px;
+    default-font-size: 13px;
+
+    // Header
+    in property <string> phone-name: "Phone";
+    in property <string> phone-status: "Not connected";
+    in property <bool> connected;
+    in property <bool> busy;
+    in property <string> message;
+    in property <bool> message-is-error;
+    in-out property <int> page: 0;
+
+    // Apps
+    in property <[AppRow]> apps;
+    in property <int> app-total;
+    in-out property <string> search;
+    in-out property <bool> show-system;
+
+    // Call audio
+    in property <bool> call-running;
+    in property <string> call-status: "Start it before or during a call";
+    in property <[string]> mics;
+    in-out property <int> mic-index: -1;
+    in-out property <bool> bt-off: true;
+    in property <bool> call-shortcut-exists;
+
+    // Settings
+    in-out property <string> set-phone-name;
+    in-out property <string> set-size;
+    in-out property <int> set-dpi: 160;
+    in-out property <string> set-app-args;
+    in-out property <string> set-call-args;
+    in-out property <bool> set-relock: true;
+    in property <bool> installed;
+    in property <string> install-location;
+    in property <bool> launcher-shortcut-exists;
+
+    callback refresh-phone();
+    callback load-apps();
+    callback filter-changed();
+    callback open-app(string);
+    callback toggle-app-shortcut(string);
+    callback mirror-phone();
+    callback toggle-call();
+    callback mic-changed();
+    callback bt-changed();
+    callback toggle-call-shortcut();
+    callback refresh-mics();
+    callback save-settings();
+    callback install();
+    callback toggle-launcher-shortcut();
+
+    HorizontalLayout {
+        // Sidebar
+        Rectangle {
+            width: 210px;
+            background: Palette.alternate-background;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 4px;
+                HorizontalLayout {
+                    padding: 6px;
+                    padding-bottom: 14px;
+                    spacing: 10px;
+                    Image {
+                        source: @image-url("../../app/data/scrcpy.png");
+                        width: 32px;
+                        height: 32px;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Text { text: phone-name; font-size: 15px; font-weight: 700; overflow: elide; }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Rectangle {
+                                width: 8px;
+                                height: 8px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 4px;
+                                background: connected ? #2ea043 : #8b8b8b;
+                            }
+                            Text { text: phone-status; font-size: 11px; color: Palette.foreground.transparentize(0.35); overflow: elide; }
+                        }
+                    }
+                }
+                NavItem { label: "Apps"; glyph: "▦"; selected: page == 0; clicked => { page = 0; } }
+                NavItem { label: "Call audio"; glyph: "☎"; selected: page == 1; clicked => { page = 1; } }
+                NavItem { label: "Settings"; glyph: "⚙"; selected: page == 2; clicked => { page = 2; } }
+                Rectangle { vertical-stretch: 1; }
+                Button {
+                    text: "Phone screen";
+                    clicked => { mirror-phone(); }
+                }
+                Button {
+                    text: "Reconnect";
+                    clicked => { refresh-phone(); }
+                }
+            }
+        }
+
+        // Content
+        VerticalLayout {
+            padding: 20px;
+            spacing: 14px;
+            horizontal-stretch: 1;
+
+            // Apps page
+            if page == 0: VerticalLayout {
+                spacing: 12px;
+                vertical-stretch: 1;
+                HorizontalLayout {
+                    spacing: 10px;
+                    Text { text: "Apps"; font-size: 24px; font-weight: 600; vertical-alignment: center; }
+                    Rectangle { horizontal-stretch: 1; }
+                    Button {
+                        text: app-total == 0 ? "Load apps from phone" : "Refresh list";
+                        clicked => { load-apps(); }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    LineEdit {
+                        placeholder-text: "Search apps";
+                        text <=> search;
+                        horizontal-stretch: 1;
+                        edited => { filter-changed(); }
+                    }
+                    CheckBox {
+                        text: "System apps";
+                        checked <=> show-system;
+                        toggled => { filter-changed(); }
+                    }
+                }
+                Card {
+                    vertical-stretch: 1;
+                    if apps.length == 0: VerticalLayout {
+                        alignment: center;
+                        padding: 30px;
+                        spacing: 8px;
+                        Text {
+                            text: app-total == 0 ? "No apps loaded yet" : "No app matches your search";
+                            font-size: 16px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                        }
+                        Hint {
+                            text: app-total == 0 ? "Connect your phone (wireless debugging or USB), then load its apps. They open in their own window, even while the phone stays locked." : "";
+                            horizontal-alignment: center;
+                        }
+                    }
+                    ListView {
+                        visible: apps.length > 0;
+                        for app in apps: AppItem {
+                            app: app;
+                            open => { open-app(app.package); }
+                            toggle-start => { toggle-app-shortcut(app.package); }
+                        }
+                    }
+                }
+            }
+
+            // Call audio page
+            if page == 1: VerticalLayout {
+                spacing: 14px;
+                alignment: start;
+                Text { text: "Call audio"; font-size: 24px; font-weight: 600; }
+                Hint { text: "Hear the phone (including WhatsApp calls) on this computer, and talk through this computer's microphone. Works with whatever speakers or headset Windows is using."; }
+                Card {
+                    HorizontalLayout {
+                        padding: 18px;
+                        spacing: 16px;
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 1;
+                            SectionTitle { text: call-running ? "Call audio is on" : "Call audio is off"; }
+                            Hint { text: call-status; }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Button {
+                                text: call-running ? "Stop" : "Start";
+                                primary: !call-running;
+                                enabled: !busy || call-running;
+                                clicked => { toggle-call(); }
+                            }
+                        }
+                    }
+                }
+                Card {
+                    VerticalLayout {
+                        padding: 18px;
+                        spacing: 12px;
+                        SectionTitle { text: "Microphone"; }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            ComboBox {
+                                model: mics;
+                                current-index <=> mic-index;
+                                horizontal-stretch: 1;
+                                enabled: !call-running;
+                                selected => { mic-changed(); }
+                            }
+                            Button {
+                                text: "Refresh";
+                                enabled: !call-running;
+                                clicked => { refresh-mics(); }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 12px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                Text { text: "Turn off the phone's Bluetooth during calls"; font-weight: 600; }
+                                Hint { text: "So the call is not sent to a headset connected to the phone. Bluetooth is turned back on when call audio stops."; }
+                            }
+                            Switch {
+                                checked <=> bt-off;
+                                enabled: !call-running;
+                                toggled => { bt-changed(); }
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    Button {
+                        text: call-shortcut-exists ? "Remove from Start menu" : "Add to Start menu";
+                        clicked => { toggle-call-shortcut(); }
+                    }
+                }
+            }
+
+            // Settings page
+            if page == 2: ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    spacing: 14px;
+                    alignment: start;
+                    padding-right: 12px;
+                    Text { text: "Settings"; font-size: 24px; font-weight: 600; }
+                    Card {
+                        VerticalLayout {
+                            padding: 18px;
+                            spacing: 10px;
+                            SectionTitle { text: "Phone"; }
+                            Text { text: "Name (Start menu folder and window titles)"; }
+                            LineEdit { text <=> set-phone-name; }
+                            CheckBox { text: "Lock the phone again after unlocking it to open an app"; checked <=> set-relock; }
+                        }
+                    }
+                    Card {
+                        VerticalLayout {
+                            padding: 18px;
+                            spacing: 10px;
+                            SectionTitle { text: "App windows"; }
+                            HorizontalLayout {
+                                spacing: 16px;
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    horizontal-stretch: 1;
+                                    Text { text: "Initial size (width x height)"; }
+                                    LineEdit { text <=> set-size; }
+                                }
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    horizontal-stretch: 1;
+                                    Text { text: "Density (dpi)"; }
+                                    SpinBox { value <=> set-dpi; minimum: 80; maximum: 960; }
+                                }
+                            }
+                            Hint { text: "160 dpi matches 100% Windows scaling: use 240 for 150%, 320 for 200%."; }
+                            Text { text: "Extra scrcpy options for app windows"; }
+                            LineEdit { text <=> set-app-args; placeholder-text: "--no-audio"; }
+                            Text { text: "Extra scrcpy options for call audio"; }
+                            LineEdit { text <=> set-call-args; placeholder-text: "--no-video --audio-source=playback"; }
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        Button { text: "Save"; primary: true; clicked => { save-settings(); } }
+                    }
+                    Card {
+                        VerticalLayout {
+                            padding: 18px;
+                            spacing: 10px;
+                            SectionTitle { text: "Installation"; }
+                            Hint { text: installed ? "Installed in " + install-location : "Running from a downloaded folder. Install it so that Start menu shortcuts keep working if you move or delete this folder (also used to update after downloading a new release)."; }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                alignment: start;
+                                Button { text: installed ? "Installed" : "Install to this PC"; enabled: !installed; clicked => { install(); } }
+                                Button {
+                                    text: launcher-shortcut-exists ? "Remove launcher from Start menu" : "Add launcher to Start menu";
+                                    clicked => { toggle-launcher-shortcut(); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Status bar
+            HorizontalLayout {
+                spacing: 10px;
+                height: 24px;
+                if busy: Spinner {
+                    indeterminate: true;
+                    width: 18px;
+                    height: 18px;
+                }
+                Text {
+                    text: message;
+                    color: message-is-error ? #d1242f : Palette.foreground.transparentize(0.3);
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+            }
+        }
+    }
+}
+
+// Small window shown while opening an app from a Start menu shortcut
+export component ProgressWindow inherits Window {
+    title: "scrcpy";
+    icon: @image-url("../../app/data/scrcpy.png");
+    width: 440px;
+    height: is-error ? 220px : 110px;
+    always-on-top: true;
+    in property <string> message: "Connecting...";
+    in property <bool> is-error;
+    callback dismiss();
+    VerticalLayout {
+        padding: 18px;
+        spacing: 12px;
+        HorizontalLayout {
+            spacing: 12px;
+            vertical-stretch: 1;
+            if !is-error: Spinner { indeterminate: true; width: 24px; height: 24px; y: (parent.height - self.height) / 2; }
+            Text {
+                text: message;
+                wrap: word-wrap;
+                vertical-alignment: is-error ? top : center;
+                horizontal-stretch: 1;
+                color: is-error ? #d1242f : Palette.foreground;
+            }
+        }
+        HorizontalLayout {
+            alignment: end;
+            vertical-stretch: 0;
+            Button { text: is-error ? "Close" : "Cancel"; clicked => { dismiss(); } }
+        }
+    }
+}
