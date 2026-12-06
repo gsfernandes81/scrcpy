@@ -340,9 +340,9 @@ fn wait_display_on(serial: &str, display_id: u32, timeout: Duration) -> bool {
 pub fn wake_display_only(serial: &str, display_id: u32) -> Option<usize> {
     let d = display_id;
     // A scroll of zero, and a touch down cancelled right away (not a tap)
-    let scroll = format!("input -d {d} mouse scroll 10 10");
+    let scroll = format!("input mouse -d {d} scroll 10 10");
     let touch =
-        format!("input -d {d} touchscreen motionevent DOWN 10 10; input -d {d} touchscreen motionevent CANCEL 10 10");
+        format!("input touchscreen -d {d} motionevent DOWN 10 10; input touchscreen -d {d} motionevent CANCEL 10 10");
     let attempts = [
         (300, scroll.clone(), 150),
         (300, touch.clone(), 150),
