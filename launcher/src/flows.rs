@@ -461,8 +461,12 @@ fn launch_connected(
             }
         };
         if let Some(id) = id {
-            phone::wake_display_only(serial, id);
-            timing.step("wake app display");
+            let step = match phone::wake_display_only(serial, id) {
+                Some(1) => "wake app display".to_string(),
+                Some(n) => format!("wake app display (attempt {n})"),
+                None => "wake app display (FAILED)".to_string(),
+            };
+            timing.step(&step);
         } else {
             timing.step("app display id not found");
         }

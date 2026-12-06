@@ -308,9 +308,10 @@ fn run_splash(target: flows::Target) -> Result<(), slint::PlatformError> {
     slint::run_event_loop()?;
 
     // The splash is hidden once scrcpy shows its window: let the worker finish
-    // (it may lock the phone again), but do not wait forever
+    // (it may lock the phone again or wake up the app display, which can take
+    // several seconds), but do not wait forever
     if let Some(handle) = splash.worker.borrow_mut().take() {
-        for _ in 0..100 {
+        for _ in 0..1200 {
             if handle.is_finished() {
                 let _ = handle.join();
                 break;
