@@ -443,6 +443,8 @@ fn load_settings_into_ui(ui: &MainWindow) {
     ui.set_set_app_args(c.app_args.clone().into());
     ui.set_set_call_args(c.call_args.clone().into());
     ui.set_set_relock(c.relock_after_unlock);
+    ui.set_set_open_locked(c.open_locked_without_unlocking);
+    ui.set_set_hello_locked(c.hello_for_locked_apps);
     ui.set_bt_off(c.bluetooth_off_during_calls);
     ui.set_hello_for_pin(c.hello_for_saved_pin);
     ui.set_pin_saved(secret::has_pin(&c.device_id));
@@ -698,6 +700,8 @@ fn run_main(start_call: bool) -> Result<(), slint::PlatformError> {
                 s.config.app_args = ui.get_set_app_args().to_string();
                 s.config.call_args = ui.get_set_call_args().to_string();
                 s.config.relock_after_unlock = ui.get_set_relock();
+                s.config.open_locked_without_unlocking = ui.get_set_open_locked();
+                s.config.hello_for_locked_apps = ui.get_set_hello_locked();
             });
             match with_state(|s| s.config.save()) {
                 Ok(()) => set_message(&ui, "Settings saved", false),

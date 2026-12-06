@@ -294,6 +294,26 @@ pub fn enter_pin(serial: &str, pin: &str) -> PinResult {
     PinResult::Rejected
 }
 
+/// Wake up a (virtual) display, then put the main display back to sleep: an
+/// app display created while the phone is asleep does not get input until it
+/// is woken up, and waking it up wakes the main display too
+pub fn wake_display_only(serial: &str, display_id: u32) {
+    let command = format!("input -d {display_id} keyevent KEYCODE_WAKEUP; input keyevent KEYCODE_SLEEP");
+    adb_s(serial, &["shell", &command]);
+}
+
+/// Parse the virtual display id from the scrcpy output
+/// ("New display: 2000x1250/240 (id=61)")
+pub fn parse_new_display_id(log: &str) -> Option<u32> {
+    let line = log.lines().find(|l| l.contains("New display:"))?;
+    let rest = &line[line.find("(id=")? + 4..];
+    rest.chars()
+        .take_while(char::is_ascii_digit)
+        .collect::<String>()
+        .parse()
+        .ok()
+}
+
 /// Lock the phone. KEYCODE_SLEEP rather than KEYCODE_POWER: it does nothing
 /// if the phone is already asleep, and two of them in a row are not a double
 /// press of the power button (which opens the camera on many phones).
@@ -544,6 +564,13 @@ mod tests {
     fn quoting() {
         assert_eq!(shell_quote("1234"), "'1234'");
         assert_eq!(shell_quote("it's"), "'it'\\''s'");
+    }
+
+    #[test]
+    fn new_display_id() {
+        let log = "scrcpy 5.0.1\n[server] INFO: New display: 2000x1250/240 (id=61)\nINFO: Renderer: direct3d\n";
+        assert_eq!(parse_new_display_id(log), Some(61));
+        assert_eq!(parse_new_display_id("INFO: Renderer: direct3d"), None);
     }
 
     #[test]
