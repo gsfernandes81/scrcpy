@@ -155,7 +155,6 @@ export component MainWindow inherits Window {
 
     // Settings
     in-out property <string> set-phone-name;
-    in-out property <string> set-size;
     in-out property <int> set-dpi: 160;
     in-out property <string> set-app-args;
     in-out property <string> set-call-args;
@@ -388,22 +387,12 @@ export component MainWindow inherits Window {
                             padding: 18px;
                             spacing: 10px;
                             SectionTitle { text: "App windows"; }
+                            Text { text: "Density (dpi)"; }
                             HorizontalLayout {
-                                spacing: 16px;
-                                VerticalLayout {
-                                    spacing: 6px;
-                                    horizontal-stretch: 1;
-                                    Text { text: "Initial size (width x height)"; }
-                                    LineEdit { text <=> set-size; }
-                                }
-                                VerticalLayout {
-                                    spacing: 6px;
-                                    horizontal-stretch: 1;
-                                    Text { text: "Density (dpi)"; }
-                                    SpinBox { value <=> set-dpi; minimum: 80; maximum: 960; }
-                                }
+                                SpinBox { value <=> set-dpi; minimum: 80; maximum: 960; }
+                                Rectangle { horizontal-stretch: 1; }
                             }
-                            Hint { text: "160 dpi matches 100% Windows scaling: use 240 for 150%, 320 for 200%."; }
+                            Hint { text: "160 dpi matches 100% Windows scaling: use 240 for 150%, 320 for 200%. App windows open where and at the size they were last closed."; }
                             Text { text: "Extra scrcpy options for app windows"; }
                             LineEdit { text <=> set-app-args; placeholder-text: "--no-audio"; }
                             Text { text: "Extra scrcpy options for call audio"; }

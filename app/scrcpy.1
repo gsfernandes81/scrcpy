@@ -595,6 +595,12 @@ Turn the device screen off immediately.
 Set the screen off timeout while scrcpy is running (restore the initial value on exit).
 
 .TP
+.BI "\-\-save\-window\-geometry " file
+When the window is closed, write its position and size ("x y width height") to the given file, so that it can be restored with \fB\-\-window\-x\fR, \fB\-\-window\-y\fR, \fB\-\-window\-width\fR and \fB\-\-window\-height\fR (or \fB\-\-new\-display=WxH\fR with \fB\-\-flex\-display\fR).
+
+Nothing is written if the window is fullscreen, maximized or minimized.
+
+.TP
 .BI "\-\-shortcut\-mod " key\fR[+...]][,...]
 Specify the modifiers to use for scrcpy shortcuts. Possible keys are "lctrl", "rctrl", "lalt", "ralt", "lsuper" and "rsuper".
 
