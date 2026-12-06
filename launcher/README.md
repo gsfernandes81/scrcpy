@@ -25,10 +25,13 @@ internet:
   the phone itself still asks for the PIN. The PIN is asked in the launcher,
   and can be saved in the Windows Credential Manager (encrypted with the
   Windows account; readable by programs running as the same user). Using a
-  saved PIN requires Windows Hello by default (Settings). A saved PIN that
-  fails is forgotten, and at most 3 attempts are made in a row, so that the
-  phone does not lock you out. PIN and password locks are supported, not
-  patterns.
+  saved PIN requires Windows Hello by default (Settings). The PIN is only
+  typed when the lock screen has the focus on the phone (never into the
+  camera or another app opened over it). A saved PIN that fails is not tried
+  again in a row (it is replaced if another PIN works), and at most 3 attempts
+  are made, so that the phone does not lock you out. PIN and password locks
+  are supported, not patterns. Apps opened together are opened one after the
+  other, with a single unlock.
 - **Encrypted connections only**: USB and wireless debugging (TLS). Legacy
   `adb tcpip` connections are not used, since the PIN may be sent over adb.
 - **Call audio**: play the phone audio (including WhatsApp calls) on the
