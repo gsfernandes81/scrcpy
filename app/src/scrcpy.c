@@ -841,6 +841,7 @@ aoa_complete:
             .clipboard_autosync = options->clipboard_autosync,
             .shortcut_mods = options->shortcut_mods,
             .window_title = window_title,
+            .save_window_geometry = options->save_window_geometry,
             .always_on_top = options->always_on_top,
             .window_x = options->window_x,
             .window_y = options->window_y,

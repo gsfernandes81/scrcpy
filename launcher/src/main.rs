@@ -76,20 +76,19 @@ fn send_pin(answer: Option<flows::PinAnswer>) {
     }
 }
 
-/// Initial splash/scrcpy window size and position (physical pixels)
-fn initial_geometry(config: &Config, target: &flows::Target) -> flows::Geometry {
+/// Splash/scrcpy window position and size (client area, physical pixels):
+/// where it was last closed, or centered on the screen
+fn initial_geometry(target: &flows::Target) -> flows::Geometry {
+    if let Some(g) = flows::saved_geometry(target) {
+        return g;
+    }
     let (ax, ay, aw, ah) = procs::work_area();
     let (max_w, max_h) = (aw as f64 * 0.85, ah as f64 * 0.85);
     let (w, h) = match target {
+        // Landscape 16:10, at most 2000x1250
         flows::Target::App { .. } => {
-            let (w, h) = config
-                .display_size
-                .trim()
-                .split_once('x')
-                .and_then(|(w, h)| Some((w.parse::<f64>().ok()?, h.parse::<f64>().ok()?)))
-                .unwrap_or((1600.0, 1000.0));
-            let scale = (max_w / w).min(max_h / h).min(1.0);
-            (w * scale, h * scale)
+            let scale = (max_w / 2000.0).min(max_h / 1250.0).min(1.0);
+            (2000.0 * scale, 1250.0 * scale)
         }
         // Portrait phone screen
         flows::Target::PhoneScreen => (max_h * 0.47, max_h),
@@ -107,6 +106,7 @@ struct Splash {
     window: SplashWindow,
     config: Config,
     target: flows::Target,
+    geometry: flows::Geometry,
     cancel: Arc<AtomicBool>,
     worker: RefCell<Option<std::thread::JoinHandle<()>>>,
 }
@@ -119,13 +119,7 @@ fn start_splash_worker(splash: &Rc<Splash>) {
     window.set_message("Connecting...".into());
     let weak = window.as_weak();
     let hwnd = hwnd_of(window.window());
-    let size = window.window().size();
-    let geometry = hwnd.and_then(procs::client_origin).map(|(x, y)| flows::Geometry {
-        x,
-        y,
-        width: size.width,
-        height: size.height,
-    });
+    let geometry = splash.geometry;
     let config = splash.config.clone();
     let target = match &splash.target {
         flows::Target::App { package, name } => flows::Target::App {
@@ -164,11 +158,9 @@ fn start_splash_worker(splash: &Rc<Splash>) {
         let on_window = {
             let weak = weak.clone();
             move |pid: u32| {
-                // Put the scrcpy window exactly where the splash is, then hide
-                // the splash: it looks like the splash turned into the app
-                if let Some(hwnd) = hwnd {
-                    procs::place_window_over(pid, hwnd);
-                }
+                // scrcpy opened exactly where the splash is: hide the splash,
+                // it looks like it turned into the app
+                procs::bring_to_front(pid);
                 let _ = weak.upgrade_in_event_loop(|w| {
                     let _ = w.hide();
                 });
@@ -189,6 +181,20 @@ fn start_splash_worker(splash: &Rc<Splash>) {
         });
     });
     *splash.worker.borrow_mut() = Some(handle);
+}
+
+/// Make sure the splash client area is exactly where scrcpy will open (if the
+/// window frame size was not predicted exactly)
+fn align_splash(splash: &Splash) {
+    let window = splash.window.window();
+    let Some((cx, cy)) = hwnd_of(window).and_then(procs::client_origin) else {
+        return;
+    };
+    let (dx, dy) = (splash.geometry.x - cx, splash.geometry.y - cy);
+    if dx != 0 || dy != 0 {
+        let pos = window.position();
+        window.set_position(slint::PhysicalPosition::new(pos.x + dx, pos.y + dy));
+    }
 }
 
 /// Open an app (Start menu shortcut, or the main window) or the phone screen:
@@ -226,14 +232,16 @@ fn run_splash(target: flows::Target) -> Result<(), slint::PlatformError> {
             }
         }
     }
-    let g = initial_geometry(&config, &target);
+    let g = initial_geometry(&target);
     window.window().set_size(slint::PhysicalSize::new(g.width, g.height));
-    window.window().set_position(slint::PhysicalPosition::new(g.x, g.y));
+    let (x, y) = procs::outer_position_for_client(g.x, g.y);
+    window.window().set_position(slint::PhysicalPosition::new(x, y));
 
     let splash = Rc::new(Splash {
         window,
         config,
         target,
+        geometry: g,
         cancel: Arc::new(AtomicBool::new(false)),
         worker: RefCell::new(None),
     });
@@ -292,6 +300,7 @@ fn run_splash(target: flows::Target) -> Result<(), slint::PlatformError> {
         let splash = Rc::downgrade(&splash);
         move || {
             if let Some(splash) = splash.upgrade() {
+                align_splash(&splash);
                 start_splash_worker(&splash);
             }
         }
@@ -430,7 +439,6 @@ fn load_settings_into_ui(ui: &MainWindow) {
     let c = config();
     ui.set_phone_name(c.phone_name.clone().into());
     ui.set_set_phone_name(c.phone_name.clone().into());
-    ui.set_set_size(c.display_size.clone().into());
     ui.set_set_dpi(c.dpi as i32);
     ui.set_set_app_args(c.app_args.clone().into());
     ui.set_set_call_args(c.call_args.clone().into());
@@ -671,21 +679,11 @@ fn run_main(start_call: bool) -> Result<(), slint::PlatformError> {
         let weak = ui.as_weak();
         move || {
             let ui = weak.unwrap();
-            let size = ui.get_set_size().trim().to_string();
-            let valid_size = size
-                .split_once('x')
-                .map(|(w, h)| w.parse::<u32>().is_ok() && h.parse::<u32>().is_ok())
-                .unwrap_or(false);
-            if !valid_size {
-                set_message(&ui, "The size must look like 2000x1250", true);
-                return;
-            }
             let name = ui.get_set_phone_name().trim().to_string();
             with_state(|s| {
                 if !name.is_empty() {
                     s.config.phone_name = name;
                 }
-                s.config.display_size = size;
                 s.config.dpi = ui.get_set_dpi().max(80) as u32;
                 s.config.app_args = ui.get_set_app_args().to_string();
                 s.config.call_args = ui.get_set_call_args().to_string();

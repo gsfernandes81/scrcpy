@@ -1,6 +1,7 @@
 #include "screen.h"
 
 #include <assert.h>
+#include <stdio.h>
 #include <string.h>
 #include <SDL3/SDL.h>
 
@@ -532,6 +533,7 @@ sc_screen_init(struct sc_screen *screen,
     screen->window_aspect_ratio_lock = params->window_aspect_ratio_lock;
     screen->render_fit = params->render_fit;
     screen->flex_display = params->flex_display;
+    screen->save_window_geometry = params->save_window_geometry;
 
     screen->bg.r = (params->background_color >> 16) & 0xFF;
     screen->bg.g = (params->background_color >> 8) & 0xFF;
@@ -810,8 +812,32 @@ sc_screen_show_initial_window(struct sc_screen *screen) {
     sc_screen_update_content_rect(screen);
 }
 
+static void
+sc_screen_save_window_geometry(struct sc_screen *screen) {
+    const char *path = screen->save_window_geometry;
+    if (!path || !screen->window_shown || !is_windowed(screen)) {
+        return;
+    }
+
+    struct sc_point position = sc_sdl_get_window_position(screen->window);
+    struct sc_size size = sc_sdl_get_window_size(screen->window);
+
+    FILE *file = fopen(path, "w");
+    if (!file) {
+        LOGW("Could not save the window geometry to %s", path);
+        return;
+    }
+    fprintf(file, "%d %d %u %u\n", (int) position.x, (int) position.y,
+            (unsigned) size.width, (unsigned) size.height);
+    fclose(file);
+    LOGD("Window geometry saved: %d %d %u %u", (int) position.x,
+         (int) position.y, (unsigned) size.width, (unsigned) size.height);
+}
+
 void
 sc_screen_hide_window(struct sc_screen *screen) {
+    // The window still exists here (sc_screen_destroy() may be called later)
+    sc_screen_save_window_geometry(screen);
     sc_sdl_hide_window(screen->window);
     screen->window_shown = false;
 }

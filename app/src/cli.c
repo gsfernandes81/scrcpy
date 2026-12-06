@@ -27,6 +27,7 @@ enum {
     OPT_RECORD_FORMAT,
     OPT_PREFER_TEXT,
     OPT_WINDOW_X,
+    OPT_SAVE_WINDOW_GEOMETRY,
     OPT_WINDOW_Y,
     OPT_WINDOW_WIDTH,
     OPT_WINDOW_HEIGHT,
@@ -1089,6 +1090,17 @@ static const struct sc_option options[] = {
         .argdesc = "value",
         .text = "Set the initial window height.\n"
                 "Default is 0 (automatic).",
+    },
+    {
+        .longopt_id = OPT_SAVE_WINDOW_GEOMETRY,
+        .longopt = "save-window-geometry",
+        .argdesc = "file",
+        .text = "When the window is closed, write its position and size "
+                "(\"x y width height\") to the given file, so that it can be "
+                "restored with --window-x, --window-y, --window-width and "
+                "--window-height (or --new-display=WxH with --flex-display).\n"
+                "Nothing is written if the window is fullscreen, maximized or "
+                "minimized.",
     },
     {
         .shortopt = 'x',
@@ -2706,6 +2718,9 @@ parse_args_with_getopt(struct scrcpy_cli_args *args, int argc, char *argv[],
                 break;
             case OPT_WINDOW_TITLE:
                 opts->window_title = optarg;
+                break;
+            case OPT_SAVE_WINDOW_GEOMETRY:
+                opts->save_window_geometry = optarg;
                 break;
             case OPT_WINDOW_X:
                 if (!parse_window_position(optarg, &opts->window_x)) {

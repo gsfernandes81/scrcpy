@@ -120,12 +120,50 @@ pub enum Target {
 }
 
 /// Client area of the window to open, in physical pixels
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Geometry {
     pub x: i32,
     pub y: i32,
     pub width: u32,
     pub height: u32,
+}
+
+impl Geometry {
+    /// Parse "x y width height" (as written by scrcpy --save-window-geometry)
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut it = text.split_whitespace();
+        let g = Geometry {
+            x: it.next()?.parse().ok()?,
+            y: it.next()?.parse().ok()?,
+            width: it.next()?.parse().ok()?,
+            height: it.next()?.parse().ok()?,
+        };
+        (it.next().is_none() && g.width >= 200 && g.height >= 200 && g.width <= 0xFFFF && g.height <= 0xFFFF)
+            .then_some(g)
+    }
+}
+
+impl Target {
+    fn log_name(&self) -> String {
+        match self {
+            Target::App { package, .. } => format!("app-{package}"),
+            Target::PhoneScreen => "phone".into(),
+        }
+    }
+}
+
+/// Where scrcpy saves the window position and size when it is closed, to
+/// reopen it at the same place
+pub fn geometry_file(target: &Target) -> std::path::PathBuf {
+    crate::config::data_dir()
+        .join("windows")
+        .join(format!("{}.txt", target.log_name()))
+}
+
+/// The window position and size when it was last closed, if still on a screen
+pub fn saved_geometry(target: &Target) -> Option<Geometry> {
+    let g = Geometry::parse(&std::fs::read_to_string(geometry_file(target)).ok()?)?;
+    crate::procs::is_on_screen(g.x, g.y, g.width as i32, g.height as i32).then_some(g)
 }
 
 /// Records how long each step takes (logs/timing.log), to know what to
@@ -173,15 +211,16 @@ impl Timing {
 /// Open a scrcpy window for a phone app (in its own virtual display) or for
 /// the phone screen, unlocking the phone first if needed.
 ///
-/// `on_window` is called with the scrcpy process id as soon as its window is
-/// visible (to hand over from the splash window).
+/// The window is opened at `geometry`, and its position and size are saved
+/// when it is closed. `on_window` is called with the scrcpy process id as soon
+/// as its window is visible (to hand over from the splash window).
 ///
 /// For apps, the phone is locked again afterwards: apps on a virtual display
 /// keep working while the phone itself still asks for the PIN.
 pub fn launch(
     config: &Config,
     target: &Target,
-    geometry: Option<Geometry>,
+    geometry: Geometry,
     unlocker: &Unlocker,
     on_window: &dyn Fn(u32),
     progress: &dyn Fn(&str),
@@ -197,40 +236,40 @@ pub fn launch(
         return Err(CANCELLED.into());
     }
 
-    let (log_name, mut args) = match target {
+    let g = geometry;
+    let mut args = vec![format!("--serial={serial}")];
+    match target {
         Target::App { package, name } => {
             progress(&format!("Starting {name}..."));
-            (
-                format!("app-{package}"),
-                vec![
-                    format!("--serial={serial}"),
-                    format!("--window-title={name} ({})", config.phone_name),
-                    format!("--new-display={}/{}", config.display_size.trim(), config.dpi),
-                    "--flex-display".into(),
-                    "--no-vd-system-decorations".into(),
-                    format!("--start-app={package}"),
-                ],
-            )
+            args.extend([
+                format!("--window-title={name} ({})", config.phone_name),
+                // With --flex-display, the window size is the display size
+                // (--window-width/height are refused)
+                format!("--new-display={}x{}/{}", g.width, g.height, config.dpi),
+                "--flex-display".into(),
+                "--no-vd-system-decorations".into(),
+                format!("--start-app={package}"),
+            ]);
         }
         Target::PhoneScreen => {
             progress("Starting...");
-            (
-                "phone".to_string(),
-                vec![
-                    format!("--serial={serial}"),
-                    format!("--window-title={}", config.phone_name),
-                ],
-            )
+            args.extend([
+                format!("--window-title={}", config.phone_name),
+                format!("--window-width={}", g.width),
+                format!("--window-height={}", g.height),
+            ]);
         }
-    };
-    if let Some(g) = geometry {
-        args.push(format!("--window-x={}", g.x));
-        args.push(format!("--window-y={}", g.y));
-        args.push(format!("--window-width={}", g.width));
-        args.push(format!("--window-height={}", g.height));
     }
+    args.push(format!("--window-x={}", g.x));
+    args.push(format!("--window-y={}", g.y));
+    let geometry_file = geometry_file(target);
+    if let Some(dir) = geometry_file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    args.push(format!("--save-window-geometry={}", geometry_file.display()));
     args.extend(split_args(&config.app_args));
 
+    let log_name = target.log_name();
     let mut scrcpy = Scrcpy::spawn(&log_name, &args).map_err(|e| format!("Cannot start scrcpy: {e}"))?;
     loop {
         if cancel.load(Ordering::Relaxed) {
@@ -338,5 +377,27 @@ impl CallSession {
 impl Drop for CallSession {
     fn drop(&mut self) {
         let _ = self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Geometry;
+
+    #[test]
+    fn geometry() {
+        assert_eq!(
+            Geometry::parse("-8 31 1600 1000\n"),
+            Some(Geometry {
+                x: -8,
+                y: 31,
+                width: 1600,
+                height: 1000
+            })
+        );
+        assert_eq!(Geometry::parse("10 10 1600"), None);
+        assert_eq!(Geometry::parse("10 10 1600 1000 5"), None);
+        assert_eq!(Geometry::parse("10 10 50 1000"), None);
+        assert_eq!(Geometry::parse("garbage"), None);
     }
 }

@@ -125,10 +125,13 @@ impl Scrcpy {
 #[cfg(windows)]
 mod win {
     use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
-    use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+    use windows_sys::Win32::Graphics::Gdi::{
+        ClientToScreen, MonitorFromPoint, MonitorFromRect, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL,
+    };
+    use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, SetForegroundWindow, SetWindowPos,
-        SystemParametersInfoW, HWND_TOP, SPI_GETWORKAREA, SWP_SHOWWINDOW,
+        EnumWindows, GetWindowThreadProcessId, IsWindowVisible, SetForegroundWindow, SystemParametersInfoW,
+        SPI_GETWORKAREA, WS_OVERLAPPEDWINDOW,
     };
 
     struct Search {
@@ -154,31 +157,36 @@ mod win {
         search.found
     }
 
-    /// Move the window of `pid` exactly over `target` and bring it to front
-    pub fn place_over(pid: u32, target: isize) {
-        let Some(&hwnd) = visible_windows(pid).first() else {
-            return;
-        };
+    pub fn bring_to_front(pid: u32) {
+        if let Some(&hwnd) = visible_windows(pid).first() {
+            unsafe { SetForegroundWindow(hwnd) };
+        }
+    }
+
+    pub fn outer_position_for_client(x: i32, y: i32) -> (i32, i32) {
         let mut r = RECT {
-            left: 0,
-            top: 0,
-            right: 0,
-            bottom: 0,
+            left: x,
+            top: y,
+            right: x + 100,
+            bottom: y + 100,
         };
         unsafe {
-            if GetWindowRect(target as HWND, &mut r) != 0 {
-                SetWindowPos(
-                    hwnd,
-                    HWND_TOP,
-                    r.left,
-                    r.top,
-                    r.right - r.left,
-                    r.bottom - r.top,
-                    SWP_SHOWWINDOW,
-                );
-            }
-            SetForegroundWindow(hwnd);
+            let monitor = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+            let (mut dpi_x, mut dpi_y) = (96u32, 96u32);
+            GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y);
+            AdjustWindowRectExForDpi(&mut r, WS_OVERLAPPEDWINDOW, 0, 0, dpi_x);
         }
+        (r.left, r.top)
+    }
+
+    pub fn is_on_screen(x: i32, y: i32, width: i32, height: i32) -> bool {
+        let r = RECT {
+            left: x,
+            top: y,
+            right: x + width,
+            bottom: y + height,
+        };
+        !unsafe { MonitorFromRect(&r, MONITOR_DEFAULTTONULL) }.is_null()
     }
 
     pub fn client_origin(hwnd: isize) -> Option<(i32, i32)> {
@@ -200,13 +208,37 @@ mod win {
     }
 }
 
+/// Bring the window of process `pid` to the front
 #[cfg(windows)]
-pub fn place_window_over(pid: u32, target: isize) {
-    win::place_over(pid, target);
+pub fn bring_to_front(pid: u32) {
+    win::bring_to_front(pid);
 }
 
 #[cfg(not(windows))]
-pub fn place_window_over(_pid: u32, _target: isize) {}
+pub fn bring_to_front(_pid: u32) {}
+
+/// Position to give a (standard, decorated) window so that its client area
+/// starts at (x, y), in physical pixels
+#[cfg(windows)]
+pub fn outer_position_for_client(x: i32, y: i32) -> (i32, i32) {
+    win::outer_position_for_client(x, y)
+}
+
+#[cfg(not(windows))]
+pub fn outer_position_for_client(x: i32, y: i32) -> (i32, i32) {
+    (x, y)
+}
+
+/// Whether a rectangle (physical pixels) is at least partly on a screen
+#[cfg(windows)]
+pub fn is_on_screen(x: i32, y: i32, width: i32, height: i32) -> bool {
+    win::is_on_screen(x, y, width, height)
+}
+
+#[cfg(not(windows))]
+pub fn is_on_screen(_x: i32, _y: i32, _width: i32, _height: i32) -> bool {
+    true
+}
 
 /// Work area of the primary screen (without the taskbar), in physical pixels:
 /// (x, y, width, height)

@@ -8,8 +8,6 @@ pub struct Config {
     pub phone_name: String,
     /// Part of the adb serial of the preferred phone (if several are connected)
     pub device_id: String,
-    /// Initial size of app windows (virtual display), "<width>x<height>"
-    pub display_size: String,
     /// Density of the virtual display (160 = 100% Windows scaling)
     pub dpi: u32,
     /// Extra scrcpy arguments for app windows
@@ -32,7 +30,6 @@ impl Default for Config {
         Self {
             phone_name: "Phone".into(),
             device_id: String::new(),
-            display_size: "2000x1250".into(),
             dpi: default_dpi(),
             app_args: "--no-audio".into(),
             relock_after_unlock: true,

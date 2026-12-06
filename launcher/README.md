@@ -12,6 +12,9 @@ internet:
   window will be. Once scrcpy shows the app, its window is placed over it and
   the splash disappears, so the splash seems to turn into the app. If the
   phone is locked, the PIN is asked in that same window.
+- **Remembered windows**: each app window (and the phone screen) reopens where
+  and at the size it was last closed. scrcpy writes its window geometry when
+  it closes (the `--save-window-geometry=<file>` option added by this fork).
 - **Unlocking**: if the phone is locked when an app is opened, the launcher
   unlocks it by typing its PIN/password into the lock screen (over adb), then
   opens the app and locks the phone again: the app window keeps working while
@@ -44,7 +47,7 @@ scrcpy-launcher.exe --call-audio                     # main window, call audio s
 ```
 
 Settings are stored in `%APPDATA%\scrcpy-launcher\config.json`, the app list,
-icons and scrcpy logs in `%LOCALAPPDATA%\scrcpy-launcher`.
+icons, window positions and scrcpy logs in `%LOCALAPPDATA%\scrcpy-launcher`.
 `logs\timing.log` there records how long each step of opening an app took
 (connecting, checking the lock/unlocking, until the scrcpy window is shown).
 
