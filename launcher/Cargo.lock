@@ -3555,10 +3555,13 @@ version = "0.1.0"
 dependencies = [
  "embed-resource",
  "mslnk",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "slint",
  "slint-build",
+ "windows",
+ "windows-future",
  "windows-sys 0.61.2",
 ]
 
@@ -3757,6 +3760,7 @@ dependencies = [
  "i-slint-renderer-software",
  "once_cell",
  "pin-weak",
+ "raw-window-handle",
  "slint-macros",
  "vtable",
 ]

@@ -42,10 +42,60 @@ fn pick_device(devices: &[String], preferred: &str) -> Option<String> {
     devices.first().cloned()
 }
 
+#[derive(Debug, PartialEq)]
+enum Transport {
+    /// USB, or wireless debugging (TLS)
+    Secure,
+    /// Legacy "adb tcpip": not encrypted, not supported
+    Unencrypted,
+    /// Connected by ip:port: encrypted only if it is the wireless debugging port
+    CheckPort(u16),
+}
+
+fn classify_serial(serial: &str) -> Transport {
+    if serial.contains("._adb-tls-connect._tcp") {
+        return Transport::Secure;
+    }
+    if serial.contains("._adb._tcp") {
+        return Transport::Unencrypted;
+    }
+    if let Some((_, port)) = serial.rsplit_once(':') {
+        if let Ok(port) = port.parse() {
+            return Transport::CheckPort(port);
+        }
+    }
+    Transport::Secure
+}
+
+/// Only encrypted connections are used (the phone PIN may be sent over it)
+fn is_secure(serial: &str) -> bool {
+    match classify_serial(serial) {
+        Transport::Secure => true,
+        Transport::Unencrypted => false,
+        Transport::CheckPort(port) => {
+            adb_s(serial, &["shell", "getprop", "service.adb.tls.port"])
+                .trim()
+                .parse::<u16>()
+                == Ok(port)
+        }
+    }
+}
+
+/// Returns the phone to use, and whether unencrypted connections were ignored
+fn find_device(config: &Config) -> (Option<String>, bool) {
+    let devices = parse_devices(&adb(&["devices"]));
+    let secure: Vec<String> = devices.iter().filter(|d| is_secure(d)).cloned().collect();
+    let ignored = secure.len() < devices.len();
+    (pick_device(&secure, &config.device_id), ignored)
+}
+
+const UNENCRYPTED: &str = "The phone is only connected through unencrypted adb (adb tcpip), which is not supported. \
+                           Use Wireless debugging (paired) or USB.";
+
 /// Find the phone. If none is found, restart the adb server so that it
 /// rediscovers paired phones (wireless debugging) on the network.
 pub fn connect(config: &Config) -> Result<String, String> {
-    if let Some(d) = pick_device(&parse_devices(&adb(&["devices"])), &config.device_id) {
+    if let (Some(d), _) = find_device(config) {
         return Ok(d);
     }
     reconnect(config)
@@ -56,11 +106,17 @@ pub fn connect(config: &Config) -> Result<String, String> {
 pub fn reconnect(config: &Config) -> Result<String, String> {
     adb(&["kill-server"]);
     adb(&["start-server"]);
+    let mut ignored = false;
     for _ in 0..30 {
-        if let Some(d) = pick_device(&parse_devices(&adb(&["devices"])), &config.device_id) {
+        let (device, unencrypted) = find_device(config);
+        if let Some(d) = device {
             return Ok(d);
         }
+        ignored |= unencrypted;
         std::thread::sleep(Duration::from_millis(500));
+    }
+    if ignored {
+        return Err(s(UNENCRYPTED));
     }
     Err(s(
         "Phone not found. Check that Wireless debugging is on (or that the phone is \
@@ -115,6 +171,33 @@ pub fn is_locked(serial: &str) -> bool {
 pub fn show_unlock_prompt(serial: &str) {
     adb_s(serial, &["shell", "input", "keyevent", "KEYCODE_WAKEUP"]);
     adb_s(serial, &["shell", "wm", "dismiss-keyguard"]);
+}
+
+/// Quote for the device shell
+fn shell_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+/// Type the PIN/password into the lock screen. Returns true if the phone is
+/// unlocked afterwards. The connection is encrypted (see is_secure()).
+pub fn enter_pin(serial: &str, pin: &str) -> bool {
+    show_unlock_prompt(serial);
+    std::thread::sleep(Duration::from_millis(800));
+    // "input text" types "%s" as a space
+    let command = format!("input text {}", shell_quote(&pin.replace(' ', "%s")));
+    adb_s(serial, &["shell", &command]);
+    std::thread::sleep(Duration::from_millis(400));
+    if is_locked(serial) {
+        // PIN entries without auto-confirm need OK
+        adb_s(serial, &["shell", "input", "keyevent", "KEYCODE_ENTER"]);
+    }
+    for _ in 0..8 {
+        std::thread::sleep(Duration::from_millis(400));
+        if !is_locked(serial) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Lock the phone (like pressing the power button)
@@ -352,6 +435,21 @@ mod tests {
         let devs = vec![s("emulator-5554"), s("adb-R5CW-x._adb-tls-connect._tcp")];
         assert_eq!(pick_device(&devs, "R5CW").unwrap(), "adb-R5CW-x._adb-tls-connect._tcp");
         assert_eq!(pick_device(&devs, "").unwrap(), "emulator-5554");
+    }
+
+    #[test]
+    fn transports() {
+        assert_eq!(classify_serial("adb-R5CW-izP._adb-tls-connect._tcp"), Transport::Secure);
+        assert_eq!(classify_serial("adb-R5CW-izP._adb._tcp"), Transport::Unencrypted);
+        assert_eq!(classify_serial("192.168.1.5:5555"), Transport::CheckPort(5555));
+        assert_eq!(classify_serial("R5CWC1XMJYX"), Transport::Secure);
+        assert_eq!(classify_serial("emulator-5554"), Transport::Secure);
+    }
+
+    #[test]
+    fn quoting() {
+        assert_eq!(shell_quote("1234"), "'1234'");
+        assert_eq!(shell_quote("it's"), "'it'\\''s'");
     }
 
     #[test]

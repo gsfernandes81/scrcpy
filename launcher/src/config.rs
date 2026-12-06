@@ -23,6 +23,8 @@ pub struct Config {
     /// Turn the phone Bluetooth off during calls (so that the call is not
     /// routed to a headset connected to the phone), restored afterwards
     pub bluetooth_off_during_calls: bool,
+    /// Require Windows Hello before using the saved phone PIN
+    pub hello_for_saved_pin: bool,
 }
 
 impl Default for Config {
@@ -37,6 +39,7 @@ impl Default for Config {
             mic_source: String::new(),
             call_args: "--no-video --audio-source=playback".into(),
             bluetooth_off_during_calls: true,
+            hello_for_saved_pin: true,
         }
     }
 }
