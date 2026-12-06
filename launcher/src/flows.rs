@@ -3,60 +3,111 @@
 use crate::config::Config;
 use crate::phone::{self, split_args};
 use crate::procs::Scrcpy;
+use crate::secret;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// Error returned when the user cancelled (no message to show)
 pub const CANCELLED: &str = "";
 
-/// If the phone is locked, mirror its lock screen in a window so that the PIN
-/// can be typed from the computer. The PIN is typed into Android's own lock
-/// screen, this program never sees it. Returns true if the phone was unlocked.
+/// Maximum number of PIN attempts in one go (Android adds delays after a few
+/// wrong attempts, and some phones can be set to wipe after too many)
+const MAX_ATTEMPTS: u32 = 3;
+
+pub struct PinAnswer {
+    pub pin: String,
+    pub remember: bool,
+}
+
+/// Ask the user for the phone PIN (an error from the previous attempt may be
+/// shown). None if cancelled.
+pub type AskPin<'a> = &'a (dyn Fn(Option<String>) -> Option<PinAnswer> + Sync);
+
+/// How to unlock the phone if it is locked
+pub struct Unlocker<'a> {
+    pub ask_pin: AskPin<'a>,
+    /// Window to attach the Windows Hello prompt to
+    pub hwnd: Option<isize>,
+}
+
+/// If the phone is locked, unlock it with the saved PIN (after Windows Hello
+/// if enabled) or a PIN typed in the launcher. Returns true if the phone was
+/// unlocked here.
 pub fn unlock_if_needed(
     serial: &str,
     config: &Config,
+    unlocker: &Unlocker,
     progress: &dyn Fn(&str),
     cancel: &AtomicBool,
 ) -> Result<bool, String> {
     if !phone::is_locked(serial) {
         return Ok(false);
     }
-    progress("Unlock your phone in the window that just opened");
-    phone::show_unlock_prompt(serial);
-    let mut mirror = Scrcpy::spawn(
-        "unlock",
-        &[
-            format!("--serial={serial}"),
-            "--no-audio".into(),
-            "--max-size=1000".into(),
-            "--always-on-top".into(),
-            format!("--window-title=Unlock {}", config.phone_name),
-        ],
-    )
-    .map_err(|e| format!("Cannot start scrcpy: {e}"))?;
+    let mut error = None;
+    let mut attempts = 0;
 
-    let deadline = Instant::now() + Duration::from_secs(180);
+    if let Some(pin) = secret::load_pin(&config.device_id) {
+        let allowed = if config.hello_for_saved_pin {
+            progress("Confirm with Windows Hello...");
+            let message = format!("Unlock {} with its saved PIN", config.phone_name);
+            match secret::verify_user(unlocker.hwnd, &message) {
+                Ok(true) => true,
+                Ok(false) => {
+                    error = Some("Windows Hello did not confirm. Enter the phone PIN instead.".to_string());
+                    false
+                }
+                Err(e) => {
+                    error = Some(format!("{e}. Enter the phone PIN instead."));
+                    false
+                }
+            }
+        } else {
+            true
+        };
+        if allowed {
+            progress("Unlocking the phone...");
+            attempts += 1;
+            if phone::enter_pin(serial, &pin) {
+                return Ok(true);
+            }
+            // Never try a wrong saved PIN again (each try counts as a failed
+            // attempt on the phone)
+            secret::forget_pin(&config.device_id);
+            error = Some("The saved PIN did not unlock the phone (was it changed?), it was forgotten.".to_string());
+        }
+    }
+
     loop {
-        std::thread::sleep(Duration::from_millis(700));
         if cancel.load(Ordering::Relaxed) {
-            mirror.stop();
             return Err(CANCELLED.into());
         }
-        if !phone::is_locked(serial) {
-            mirror.stop();
+        if attempts >= MAX_ATTEMPTS {
+            return Err(format!(
+                "Stopped after {attempts} unsuccessful attempts, so that the phone does not lock you out. \
+                 Unlock it on the phone itself."
+            ));
+        }
+        progress("Waiting for the phone PIN...");
+        let Some(answer) = (unlocker.ask_pin)(error.take()) else {
+            return Err(CANCELLED.into());
+        };
+        if answer.pin.is_empty() {
+            error = Some("Enter the PIN or password".into());
+            continue;
+        }
+        progress("Unlocking the phone...");
+        attempts += 1;
+        if phone::enter_pin(serial, &answer.pin) {
+            if answer.remember {
+                if let Err(e) = secret::save_pin(&config.device_id, &answer.pin) {
+                    progress(&e);
+                }
+            }
             return Ok(true);
         }
-        if mirror.has_exited() {
-            let tail = mirror.log_tail(10);
-            if tail.contains("ERROR") {
-                return Err(format!("Could not show the lock screen:\n{tail}"));
-            }
-            return Err(CANCELLED.into());
-        }
-        if Instant::now() > deadline {
-            mirror.stop();
-            return Err("The phone was not unlocked in time".into());
-        }
+        error = Some(format!(
+            "That did not unlock the phone (attempt {attempts} of {MAX_ATTEMPTS})."
+        ));
     }
 }
 
@@ -67,12 +118,13 @@ pub fn open_app(
     config: &Config,
     package: &str,
     name: &str,
+    unlocker: &Unlocker,
     progress: &dyn Fn(&str),
     cancel: &AtomicBool,
 ) -> Result<(), String> {
     progress("Connecting to the phone...");
     let serial = phone::connect(config)?;
-    let unlocked_here = unlock_if_needed(&serial, config, progress, cancel)?;
+    let unlocked_here = unlock_if_needed(&serial, config, unlocker, progress, cancel)?;
     if cancel.load(Ordering::Relaxed) {
         return Err(CANCELLED.into());
     }
@@ -101,10 +153,12 @@ pub fn open_app(
     Ok(())
 }
 
-/// Mirror the phone screen itself
-pub fn mirror_phone(config: &Config, progress: &dyn Fn(&str)) -> Result<(), String> {
+/// Mirror the phone screen itself (unlocking it first: the lock screen cannot
+/// be captured)
+pub fn mirror_phone(config: &Config, unlocker: &Unlocker, progress: &dyn Fn(&str)) -> Result<(), String> {
     progress("Connecting to the phone...");
     let serial = phone::connect(config)?;
+    unlock_if_needed(&serial, config, unlocker, progress, &AtomicBool::new(false))?;
     let mut args = vec![
         format!("--serial={serial}"),
         format!("--window-title={}", config.phone_name),

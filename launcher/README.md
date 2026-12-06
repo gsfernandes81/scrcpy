@@ -7,11 +7,18 @@ internet:
 - **Apps**: list the phone apps (with their icons) and open any of them in its
   own window (a scrcpy virtual display). "Add to Start" creates a Start menu
   shortcut for an app.
-- **Unlock prompt**: if the phone is locked when an app is opened, a window
-  mirroring the phone's lock screen opens so that the PIN can be typed from
-  the computer (it goes to Android's own lock screen, the launcher never sees
-  it). Once unlocked, the app opens and the phone is locked again: the app
-  window keeps working while the phone itself still asks for the PIN.
+- **Unlocking**: if the phone is locked when an app is opened, the launcher
+  unlocks it by typing its PIN/password into the lock screen (over adb), then
+  opens the app and locks the phone again: the app window keeps working while
+  the phone itself still asks for the PIN. The PIN is asked in the launcher,
+  and can be saved in the Windows Credential Manager (encrypted with the
+  Windows account; readable by programs running as the same user). Using a
+  saved PIN requires Windows Hello by default (Settings). A saved PIN that
+  fails is forgotten, and at most 3 attempts are made in a row, so that the
+  phone does not lock you out. PIN and password locks are supported, not
+  patterns.
+- **Encrypted connections only**: USB and wireless debugging (TLS). Legacy
+  `adb tcpip` connections are not used, since the PIN may be sent over adb.
 - **Call audio**: play the phone audio (including WhatsApp calls) on the
   computer and inject the computer microphone into the phone. The phone's
   Bluetooth can be turned off during calls (and back on afterwards) so that

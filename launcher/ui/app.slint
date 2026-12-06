@@ -29,7 +29,7 @@ component Hint inherits Text {
 
 component NavItem inherits Rectangle {
     in property <string> label;
-    in property <string> glyph;
+    in property <image> icon;
     in property <bool> selected;
     callback clicked();
     height: 40px;
@@ -46,7 +46,13 @@ component NavItem inherits Rectangle {
     HorizontalLayout {
         padding-left: 14px;
         spacing: 10px;
-        Text { text: glyph; font-size: 16px; vertical-alignment: center; width: 20px; }
+        Image {
+            source: icon;
+            width: 18px;
+            height: 18px;
+            y: (parent.height - self.height) / 2;
+            colorize: selected ? Palette.accent-background : Palette.foreground;
+        }
         Text { text: label; font-size: 14px; vertical-alignment: center; font-weight: selected ? 600 : 400; }
     }
     touch := TouchArea { clicked => { root.clicked(); } }
@@ -157,6 +163,9 @@ export component MainWindow inherits Window {
     in property <bool> installed;
     in property <string> install-location;
     in property <bool> launcher-shortcut-exists;
+    in property <bool> pin-saved;
+    in-out property <string> set-pin;
+    in-out property <bool> hello-for-pin: true;
 
     callback refresh-phone();
     callback load-apps();
@@ -172,6 +181,9 @@ export component MainWindow inherits Window {
     callback save-settings();
     callback install();
     callback toggle-launcher-shortcut();
+    callback save-pin();
+    callback forget-pin();
+    callback hello-changed();
 
     HorizontalLayout {
         // Sidebar
@@ -206,9 +218,9 @@ export component MainWindow inherits Window {
                         }
                     }
                 }
-                NavItem { label: "Apps"; glyph: "▦"; selected: page == 0; clicked => { page = 0; } }
-                NavItem { label: "Call audio"; glyph: "☎"; selected: page == 1; clicked => { page = 1; } }
-                NavItem { label: "Settings"; glyph: "⚙"; selected: page == 2; clicked => { page = 2; } }
+                NavItem { label: "Apps"; icon: @image-url("icons/apps.svg"); selected: page == 0; clicked => { page = 0; } }
+                NavItem { label: "Call audio"; icon: @image-url("icons/phone.svg"); selected: page == 1; clicked => { page = 1; } }
+                NavItem { label: "Settings"; icon: @image-url("icons/settings.svg"); selected: page == 2; clicked => { page = 2; } }
                 Rectangle { vertical-stretch: 1; }
                 Button {
                     text: "Phone screen";
@@ -406,6 +418,55 @@ export component MainWindow inherits Window {
                         VerticalLayout {
                             padding: 18px;
                             spacing: 10px;
+                            SectionTitle { text: "Phone PIN"; }
+                            Hint {
+                                text: "Used to unlock the phone when you open an app while it is locked. It is typed into the phone's lock screen over the encrypted connection (wireless debugging or USB). Saved PINs are kept in the Windows Credential Manager: protected from other Windows users, but readable by programs running as you, hence the Windows Hello check.";
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Image {
+                                    source: @image-url("icons/lock.svg");
+                                    width: 16px;
+                                    height: 16px;
+                                    y: (parent.height - self.height) / 2;
+                                    colorize: pin-saved ? #2ea043 : Palette.foreground.transparentize(0.4);
+                                }
+                                Text {
+                                    text: pin-saved ? "A PIN is saved for this phone" : "No PIN saved: it is asked when needed";
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+                                if pin-saved: Button { text: "Forget"; clicked => { forget-pin(); } }
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                LineEdit {
+                                    text <=> set-pin;
+                                    input-type: password;
+                                    placeholder-text: pin-saved ? "New PIN or password" : "PIN or password";
+                                    horizontal-stretch: 1;
+                                    accepted => { save-pin(); }
+                                }
+                                Button { text: "Save PIN"; enabled: set-pin != ""; clicked => { save-pin(); } }
+                            }
+                            HorizontalLayout {
+                                spacing: 12px;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    Text { text: "Ask for Windows Hello before using the saved PIN"; font-weight: 600; }
+                                    Hint { text: "Fingerprint, face or Windows PIN, so that only you can unlock the phone from this computer."; }
+                                }
+                                Switch {
+                                    checked <=> hello-for-pin;
+                                    toggled => { hello-changed(); }
+                                }
+                            }
+                        }
+                    }
+                    Card {
+                        VerticalLayout {
+                            padding: 18px;
+                            spacing: 10px;
                             SectionTitle { text: "Installation"; }
                             Hint { text: installed ? "Installed in " + install-location : "Running from a downloaded folder. Install it so that Start menu shortcuts keep working if you move or delete this folder (also used to update after downloading a new release)."; }
                             HorizontalLayout {
@@ -472,6 +533,54 @@ export component ProgressWindow inherits Window {
             alignment: end;
             vertical-stretch: 0;
             Button { text: is-error ? "Close" : "Cancel"; clicked => { dismiss(); } }
+        }
+    }
+}
+
+// Asks for the phone PIN when the phone is locked
+export component UnlockWindow inherits Window {
+    title: "Unlock " + phone-name;
+    icon: @image-url("../../app/data/scrcpy.png");
+    width: 420px;
+    always-on-top: true;
+    in property <string> phone-name: "Phone";
+    in property <string> app-name;
+    in property <string> error;
+    in-out property <string> pin;
+    in-out property <bool> remember: true;
+    callback submit();
+    callback cancel();
+    forward-focus: pin-input;
+    VerticalLayout {
+        padding: 20px;
+        spacing: 12px;
+        HorizontalLayout {
+            spacing: 12px;
+            Image {
+                source: @image-url("icons/lock.svg");
+                width: 28px;
+                height: 28px;
+                colorize: Palette.accent-background;
+            }
+            VerticalLayout {
+                alignment: center;
+                Text { text: phone-name + " is locked"; font-size: 16px; font-weight: 600; }
+                Hint { text: app-name != "" ? "Enter its PIN or password to open " + app-name + "." : "Enter its PIN or password."; }
+            }
+        }
+        if error != "": Text { text: error; color: #d1242f; wrap: word-wrap; }
+        pin-input := LineEdit {
+            text <=> pin;
+            input-type: password;
+            placeholder-text: "PIN or password";
+            accepted => { submit(); }
+        }
+        CheckBox { text: "Remember on this computer (Windows Credential Manager)"; checked <=> remember; }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            Button { text: "Cancel"; clicked => { cancel(); } }
+            Button { text: "Unlock"; primary: true; enabled: pin != ""; clicked => { submit(); } }
         }
     }
 }

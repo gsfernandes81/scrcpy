@@ -1,0 +1,2 @@
+Icon paths from Google's Material Icons (Apache License 2.0):
+<https://github.com/google/material-design-icons>

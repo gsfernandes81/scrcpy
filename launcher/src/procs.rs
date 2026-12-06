@@ -112,23 +112,6 @@ impl Scrcpy {
         !self.has_exited()
     }
 
-    /// Close the window (so that scrcpy exits cleanly), kill it otherwise
-    pub fn stop(&mut self) {
-        if self.has_exited() {
-            return;
-        }
-        close_windows(self.child.id());
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while Instant::now() < deadline {
-            if self.has_exited() {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-
     pub fn log_tail(&self, lines: usize) -> String {
         let text = std::fs::read_to_string(&self.log).unwrap_or_default();
         let all: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
@@ -138,10 +121,8 @@ impl Scrcpy {
 
 #[cfg(windows)]
 mod win {
-    use windows_sys::Win32::Foundation::{HWND, LPARAM, WPARAM};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE,
-    };
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, IsWindowVisible};
 
     struct Search {
         pid: u32,
@@ -165,14 +146,6 @@ mod win {
         }
         search.found
     }
-
-    pub fn close(pid: u32) {
-        for hwnd in visible_windows(pid) {
-            unsafe {
-                PostMessageW(hwnd, WM_CLOSE, 0 as WPARAM, 0 as LPARAM);
-            }
-        }
-    }
 }
 
 #[cfg(windows)]
@@ -180,18 +153,8 @@ fn has_visible_window(pid: u32) -> bool {
     !win::visible_windows(pid).is_empty()
 }
 
-#[cfg(windows)]
-fn close_windows(pid: u32) {
-    win::close(pid);
-}
-
 #[cfg(not(windows))]
 fn has_visible_window(_pid: u32) -> bool {
     // Unknown: wait_window() waits for the timeout (development only)
     false
-}
-
-#[cfg(not(windows))]
-fn close_windows(pid: u32) {
-    let _ = Command::new("kill").arg(pid.to_string()).status();
 }

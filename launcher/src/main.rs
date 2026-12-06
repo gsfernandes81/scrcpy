@@ -5,6 +5,7 @@ mod config;
 mod flows;
 mod phone;
 mod procs;
+mod secret;
 mod shortcuts;
 
 use config::Config;
@@ -13,7 +14,9 @@ use phone::{App, Mic};
 use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel, Weak};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -48,8 +51,93 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 }
 
-/// Start menu app shortcut: small progress window, unlock prompt if needed,
-/// then the app window
+/// Native handle of a shown window (to attach the Windows Hello prompt)
+fn hwnd_of(window: &slint::Window) -> Option<isize> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let handle = window.window_handle();
+    let raw = handle.window_handle().ok()?.as_raw();
+    match raw {
+        RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+        _ => None,
+    }
+}
+
+thread_local! {
+    static UNLOCK_WINDOW: RefCell<Option<UnlockWindow>> = const { RefCell::new(None) };
+}
+
+type PinSender = Rc<RefCell<Option<Sender<Option<flows::PinAnswer>>>>>;
+
+fn send_pin(tx: &PinSender, answer: Option<flows::PinAnswer>) {
+    if let Some(tx) = tx.borrow_mut().take() {
+        let _ = tx.send(answer);
+    }
+}
+
+/// UI thread: show the PIN dialog, the answer is sent to `tx`
+fn show_unlock_window(
+    phone_name: String,
+    app_name: String,
+    error: Option<String>,
+    tx: Sender<Option<flows::PinAnswer>>,
+) {
+    let tx: PinSender = Rc::new(RefCell::new(Some(tx)));
+    let Ok(window) = UnlockWindow::new() else {
+        send_pin(&tx, None);
+        return;
+    };
+    window.set_phone_name(phone_name.into());
+    window.set_app_name(app_name.into());
+    window.set_error(error.unwrap_or_default().into());
+    window.on_submit({
+        let weak = window.as_weak();
+        let tx = tx.clone();
+        move || {
+            let window = weak.unwrap();
+            let pin = window.get_pin().to_string();
+            if pin.is_empty() {
+                return;
+            }
+            window.set_pin("".into());
+            send_pin(
+                &tx,
+                Some(flows::PinAnswer {
+                    pin,
+                    remember: window.get_remember(),
+                }),
+            );
+            let _ = window.hide();
+        }
+    });
+    window.on_cancel({
+        let weak = window.as_weak();
+        let tx = tx.clone();
+        move || {
+            send_pin(&tx, None);
+            let _ = weak.unwrap().hide();
+        }
+    });
+    window.window().on_close_requested({
+        let tx = tx.clone();
+        move || {
+            send_pin(&tx, None);
+            slint::CloseRequestResponse::HideWindow
+        }
+    });
+    let _ = window.show();
+    UNLOCK_WINDOW.with(|cell| *cell.borrow_mut() = Some(window));
+}
+
+/// Worker thread: ask for the phone PIN and wait for the answer
+fn ask_pin_blocking(phone_name: &str, app_name: &str, error: Option<String>) -> Option<flows::PinAnswer> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (phone_name, app_name) = (phone_name.to_string(), app_name.to_string());
+    slint::invoke_from_event_loop(move || show_unlock_window(phone_name, app_name, error, tx)).ok()?;
+    rx.recv().ok().flatten()
+}
+
+/// Start menu app shortcut: small progress window, PIN prompt if the phone
+/// is locked, then the app window
 fn run_open_app(package: String, name: String) -> Result<(), slint::PlatformError> {
     let config = Config::load();
     let window = ProgressWindow::new()?;
@@ -67,37 +155,57 @@ fn run_open_app(package: String, name: String) -> Result<(), slint::PlatformErro
         let cancel = cancel.clone();
         move || {
             cancel.store(true, Ordering::Relaxed);
+            let _ = slint::quit_event_loop();
             slint::CloseRequestResponse::HideWindow
         }
     });
 
-    let weak = window.as_weak();
-    let worker = std::thread::spawn({
+    // Start the work once the window is shown (its handle is needed for
+    // Windows Hello)
+    let worker = Rc::new(RefCell::new(None));
+    slint::Timer::single_shot(Duration::from_millis(50), {
+        let weak = window.as_weak();
         let cancel = cancel.clone();
+        let worker = worker.clone();
         move || {
-            let progress = {
-                let weak = weak.clone();
-                move |msg: &str| {
-                    let msg = SharedString::from(msg);
-                    let _ = weak.upgrade_in_event_loop(move |w| w.set_message(msg));
-                }
-            };
-            let result = flows::open_app(&config, &package, &name, &progress, &cancel);
-            let _ = weak.upgrade_in_event_loop(move |w| match result {
-                Err(e) if !e.is_empty() => {
-                    w.set_is_error(true);
-                    w.set_message(e.into());
-                }
-                _ => {
-                    let _ = slint::quit_event_loop();
-                }
+            let hwnd = weak.upgrade().and_then(|w| hwnd_of(w.window()));
+            let handle = std::thread::spawn(move || {
+                let progress = {
+                    let weak = weak.clone();
+                    move |msg: &str| {
+                        let msg = SharedString::from(msg);
+                        let _ = weak.upgrade_in_event_loop(move |w| w.set_message(msg));
+                    }
+                };
+                let ask = {
+                    let (phone, app) = (config.phone_name.clone(), name.clone());
+                    move |error: Option<String>| ask_pin_blocking(&phone, &app, error)
+                };
+                let unlocker = flows::Unlocker { ask_pin: &ask, hwnd };
+                let result = flows::open_app(&config, &package, &name, &unlocker, &progress, &cancel);
+                let _ = weak.upgrade_in_event_loop(move |w| match result {
+                    Err(e) if !e.is_empty() => {
+                        w.set_is_error(true);
+                        w.set_message(e.into());
+                    }
+                    _ => {
+                        let _ = slint::quit_event_loop();
+                    }
+                });
             });
+            *worker.borrow_mut() = Some(handle);
         }
     });
 
     window.run()?;
     cancel.store(true, Ordering::Relaxed);
-    let _ = worker.join();
+    if let Some(handle) = worker.borrow_mut().take() {
+        // The PIN dialog may be waiting for an answer: the worker only waits
+        // for it if the event loop is still running, so do not block on it
+        if handle.is_finished() {
+            let _ = handle.join();
+        }
+    }
     Ok(())
 }
 
@@ -214,6 +322,8 @@ fn load_settings_into_ui(ui: &MainWindow) {
     ui.set_set_call_args(c.call_args.clone().into());
     ui.set_set_relock(c.relock_after_unlock);
     ui.set_bt_off(c.bluetooth_off_during_calls);
+    ui.set_hello_for_pin(c.hello_for_saved_pin);
+    ui.set_pin_saved(secret::has_pin(&c.device_id));
 }
 
 fn update_mics(ui: &MainWindow, mut mics: Vec<Mic>) {
@@ -345,9 +455,24 @@ fn run_main(start_call: bool) -> Result<(), slint::PlatformError> {
             let ui = weak.unwrap();
             let Some(app) = find_app(&package) else { return };
             let config = config();
+            let hwnd = hwnd_of(ui.window());
             run_job(
                 &ui,
-                move |progress| flows::open_app(&config, &app.package, &app.name, progress, &AtomicBool::new(false)),
+                move |progress| {
+                    let ask = {
+                        let (phone, app) = (config.phone_name.clone(), app.name.clone());
+                        move |error: Option<String>| ask_pin_blocking(&phone, &app, error)
+                    };
+                    let unlocker = flows::Unlocker { ask_pin: &ask, hwnd };
+                    flows::open_app(
+                        &config,
+                        &app.package,
+                        &app.name,
+                        &unlocker,
+                        progress,
+                        &AtomicBool::new(false),
+                    )
+                },
                 |_, _| {},
             );
         }
@@ -374,10 +499,18 @@ fn run_main(start_call: bool) -> Result<(), slint::PlatformError> {
     ui.on_mirror_phone({
         let weak = ui.as_weak();
         move || {
+            let ui = weak.unwrap();
             let config = config();
+            let hwnd = hwnd_of(ui.window());
             run_job(
-                &weak.unwrap(),
-                move |progress| flows::mirror_phone(&config, progress),
+                &ui,
+                move |progress| {
+                    let ask = {
+                        let phone = config.phone_name.clone();
+                        move |error: Option<String>| ask_pin_blocking(&phone, "", error)
+                    };
+                    flows::mirror_phone(&config, &flows::Unlocker { ask_pin: &ask, hwnd }, progress)
+                },
                 |_, _| {},
             );
         }
@@ -508,6 +641,43 @@ fn run_main(start_call: bool) -> Result<(), slint::PlatformError> {
                 set_message(&ui, &format!("Could not update the shortcut: {e}"), true);
             }
             refresh_shortcut_flags(&ui);
+        }
+    });
+
+    // Phone PIN
+    ui.on_save_pin({
+        let weak = ui.as_weak();
+        move || {
+            let ui = weak.unwrap();
+            let pin = ui.get_set_pin().to_string();
+            ui.set_set_pin("".into());
+            if pin.is_empty() {
+                return;
+            }
+            match secret::save_pin(&config().device_id, &pin) {
+                Ok(()) => set_message(&ui, "PIN saved (it is checked the next time it is used)", false),
+                Err(e) => set_message(&ui, &e, true),
+            }
+            load_settings_into_ui(&ui);
+        }
+    });
+    ui.on_forget_pin({
+        let weak = ui.as_weak();
+        move || {
+            let ui = weak.unwrap();
+            secret::forget_pin(&config().device_id);
+            set_message(&ui, "Saved PIN removed", false);
+            load_settings_into_ui(&ui);
+        }
+    });
+    ui.on_hello_changed({
+        let weak = ui.as_weak();
+        move || {
+            let value = weak.unwrap().get_hello_for_pin();
+            with_state(|s| {
+                s.config.hello_for_saved_pin = value;
+                let _ = s.config.save();
+            });
         }
     });
 
