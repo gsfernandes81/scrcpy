@@ -332,16 +332,19 @@ fn wait_display_on(serial: &str, display_id: u32, timeout: Duration) -> bool {
 /// Wake up an app display created while the phone was asleep (it gets no
 /// input until then), and put the main display back to sleep. Waking it up
 /// wakes the main display too, and putting the main display back to sleep
-/// before the app display is completely awake puts it back to sleep as well:
-/// wait until it is on, then check that it stays on (retrying with a longer
-/// delay otherwise). Returns the attempt that worked, if any.
+/// puts the app display back to sleep as well, unless it got some user
+/// activity since it was woken up: once it is on, send it a harmless key
+/// (Shift alone), then put the main display to sleep, and check that the app
+/// display stays on (retrying with a longer delay otherwise). Returns the
+/// attempt that worked, if any.
 pub fn wake_display_only(serial: &str, display_id: u32) -> Option<usize> {
-    for (attempt, extra_ms) in [1000, 2500, 5000].into_iter().enumerate() {
-        adb_s(
-            serial,
-            &["shell", &format!("input -d {display_id} keyevent KEYCODE_WAKEUP")],
-        );
+    for (attempt, extra_ms) in [150, 1500, 4500].into_iter().enumerate() {
+        let wake = format!("input -d {display_id} keyevent KEYCODE_WAKEUP");
+        adb_s(serial, &["shell", &wake]);
         wait_display_on(serial, display_id, Duration::from_secs(5));
+        // User activity on the app display
+        let activity = format!("input -d {display_id} keyevent KEYCODE_SHIFT_LEFT");
+        adb_s(serial, &["shell", &activity]);
         std::thread::sleep(Duration::from_millis(extra_ms));
         adb_s(serial, &["shell", "input", "keyevent", "KEYCODE_SLEEP"]);
         std::thread::sleep(Duration::from_millis(800));
