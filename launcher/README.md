@@ -23,8 +23,9 @@ internet:
   without unlocking the phone: Windows Hello is asked (can be turned off), the
   app opens in its own display, and only that display is woken up (an app
   display created while the phone is asleep gets no input until then); the
-  main screen is put back to sleep once the app display is completely awake
-  (sooner, it goes back to sleep too), so the phone stays locked.
+  main screen is put back to sleep right after the app display got some
+  pointer input that apps ignore (otherwise it goes back to sleep too), so
+  the phone stays locked.
   App displays are kept awake while their window is open (`--keep-active`).
 - **Unlocking** (phone screen, or apps with the setting above off): if the
   phone is locked, the launcher unlocks it by typing its PIN/password into the lock screen (over adb), then

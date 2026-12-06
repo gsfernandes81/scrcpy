@@ -332,20 +332,29 @@ fn wait_display_on(serial: &str, display_id: u32, timeout: Duration) -> bool {
 /// Wake up an app display created while the phone was asleep (it gets no
 /// input until then), and put the main display back to sleep. Waking it up
 /// wakes the main display too, and putting the main display back to sleep
-/// puts the app display back to sleep as well, unless it got some user
-/// activity since it was woken up: once it is on, send it a harmless key
-/// (Shift alone), then put the main display to sleep, and check that the app
-/// display stays on (retrying with a longer delay otherwise). Returns the
+/// puts the app display back to sleep as well, unless it got some pointer
+/// input while awake (key presses do not count). So once it is on, send it a
+/// pointer event that apps ignore, then put the main display to sleep, and
+/// check that the app display stays on (retrying otherwise). Returns the
 /// attempt that worked, if any.
 pub fn wake_display_only(serial: &str, display_id: u32) -> Option<usize> {
-    for (attempt, extra_ms) in [150, 1500, 4500].into_iter().enumerate() {
-        let wake = format!("input -d {display_id} keyevent KEYCODE_WAKEUP");
+    let d = display_id;
+    // A scroll of zero, and a touch down cancelled right away (not a tap)
+    let scroll = format!("input -d {d} mouse scroll 10 10");
+    let touch =
+        format!("input -d {d} touchscreen motionevent DOWN 10 10; input -d {d} touchscreen motionevent CANCEL 10 10");
+    let attempts = [
+        (300, scroll.clone(), 150),
+        (300, touch.clone(), 150),
+        (1000, format!("{scroll}; {touch}"), 1000),
+    ];
+    for (attempt, (before_ms, activity, after_ms)) in attempts.into_iter().enumerate() {
+        let wake = format!("input -d {d} keyevent KEYCODE_WAKEUP");
         adb_s(serial, &["shell", &wake]);
         wait_display_on(serial, display_id, Duration::from_secs(5));
-        // User activity on the app display
-        let activity = format!("input -d {display_id} keyevent KEYCODE_SHIFT_LEFT");
+        std::thread::sleep(Duration::from_millis(before_ms));
         adb_s(serial, &["shell", &activity]);
-        std::thread::sleep(Duration::from_millis(extra_ms));
+        std::thread::sleep(Duration::from_millis(after_ms));
         adb_s(serial, &["shell", "input", "keyevent", "KEYCODE_SLEEP"]);
         std::thread::sleep(Duration::from_millis(800));
         if display_state(serial, display_id).as_deref() == Some("ON") {
