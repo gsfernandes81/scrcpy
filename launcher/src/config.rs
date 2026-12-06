@@ -23,6 +23,8 @@ pub struct Config {
     pub bluetooth_off_during_calls: bool,
     /// Require Windows Hello before using the saved phone PIN
     pub hello_for_saved_pin: bool,
+    /// Version of the Start menu shortcuts (recreated when it changes)
+    pub shortcuts_version: u32,
 }
 
 impl Default for Config {
@@ -37,6 +39,7 @@ impl Default for Config {
             call_args: "--no-video --audio-source=playback".into(),
             bluetooth_off_during_calls: true,
             hello_for_saved_pin: true,
+            shortcuts_version: 0,
         }
     }
 }

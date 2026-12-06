@@ -144,6 +144,15 @@ impl Geometry {
 }
 
 impl Target {
+    /// Windows AppUserModelID of the window (and of its Start menu shortcut),
+    /// so that each app gets its own taskbar button with its icon
+    pub fn app_user_model_id(&self) -> String {
+        match self {
+            Target::App { package, .. } => format!("ScrcpyLauncher.App.{package}"),
+            Target::PhoneScreen => "ScrcpyLauncher.PhoneScreen".into(),
+        }
+    }
+
     fn log_name(&self) -> String {
         match self {
             Target::App { package, .. } => format!("app-{package}"),
@@ -267,6 +276,13 @@ pub fn launch(
         let _ = std::fs::create_dir_all(dir);
     }
     args.push(format!("--save-window-geometry={}", geometry_file.display()));
+    args.push(format!("--window-app-id={}", target.app_user_model_id()));
+    if let Target::App { package, .. } = target {
+        let icon = phone::apps_cache_dir().join(format!("{package}.png"));
+        if icon.exists() {
+            args.push(format!("--window-icon={}", icon.display()));
+        }
+    }
     args.extend(split_args(&config.app_args));
 
     let log_name = target.log_name();

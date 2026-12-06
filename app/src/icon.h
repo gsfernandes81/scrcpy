@@ -11,6 +11,9 @@
 SDL_Surface *
 sc_icon_load(const char *filename);
 
+SDL_Surface *
+sc_icon_load_from_full_path(const char *path);
+
 void
 sc_icon_destroy(SDL_Surface *icon);
 

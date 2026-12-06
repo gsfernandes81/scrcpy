@@ -554,6 +554,16 @@ fn run_main(start_call: bool) -> Result<(), slint::PlatformError> {
     });
     let call: Arc<Mutex<Option<CallSession>>> = Arc::new(Mutex::new(None));
 
+    // Shortcuts created by older versions lack their AppUserModelID
+    const SHORTCUTS_VERSION: u32 = 1;
+    if config().shortcuts_version < SHORTCUTS_VERSION {
+        recreate_shortcuts();
+        with_state(|s| {
+            s.config.shortcuts_version = SHORTCUTS_VERSION;
+            let _ = s.config.save();
+        });
+    }
+
     load_settings_into_ui(&ui);
     refresh_shortcut_flags(&ui);
     refresh_app_list(&ui);
