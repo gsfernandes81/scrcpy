@@ -294,12 +294,62 @@ pub fn enter_pin(serial: &str, pin: &str) -> PinResult {
     PinResult::Rejected
 }
 
-/// Wake up a (virtual) display, then put the main display back to sleep: an
-/// app display created while the phone is asleep does not get input until it
-/// is woken up, and waking it up wakes the main display too
-pub fn wake_display_only(serial: &str, display_id: u32) {
-    let command = format!("input -d {display_id} keyevent KEYCODE_WAKEUP; input keyevent KEYCODE_SLEEP");
-    adb_s(serial, &["shell", &command]);
+/// Power state of a display ("ON", "OFF", "DOZE_SUSPEND"...), from the
+/// `mBaseDisplayInfo` lines of `dumpsys display`
+pub fn parse_display_state(dump: &str, display_id: u32) -> Option<String> {
+    let id = format!("displayId {display_id},");
+    let line = dump
+        .lines()
+        .find(|l| l.contains("mBaseDisplayInfo=") && l.contains(&id))?;
+    let rest = &line[line.find(", state ")? + 8..];
+    let state: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    (!state.is_empty()).then_some(state)
+}
+
+fn display_state(serial: &str, display_id: u32) -> Option<String> {
+    parse_display_state(
+        &adb_s(serial, &["shell", "dumpsys display | grep mBaseDisplayInfo="]),
+        display_id,
+    )
+}
+
+fn wait_display_on(serial: &str, display_id: u32, timeout: Duration) -> bool {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if display_state(serial, display_id).as_deref() == Some("ON") {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Wake up an app display created while the phone was asleep (it gets no
+/// input until then), and put the main display back to sleep. Waking it up
+/// wakes the main display too, and putting the main display back to sleep
+/// before the app display is completely awake puts it back to sleep as well:
+/// wait until it is on, then check that it stays on (retrying with a longer
+/// delay otherwise). Returns the attempt that worked, if any.
+pub fn wake_display_only(serial: &str, display_id: u32) -> Option<usize> {
+    for (attempt, extra_ms) in [1000, 2500, 5000].into_iter().enumerate() {
+        adb_s(
+            serial,
+            &["shell", &format!("input -d {display_id} keyevent KEYCODE_WAKEUP")],
+        );
+        wait_display_on(serial, display_id, Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(extra_ms));
+        adb_s(serial, &["shell", "input", "keyevent", "KEYCODE_SLEEP"]);
+        std::thread::sleep(Duration::from_millis(800));
+        if display_state(serial, display_id).as_deref() == Some("ON") {
+            return Some(attempt + 1);
+        }
+    }
+    None
 }
 
 /// Parse the virtual display id from the scrcpy output
@@ -564,6 +614,15 @@ mod tests {
     fn quoting() {
         assert_eq!(shell_quote("1234"), "'1234'");
         assert_eq!(shell_quote("it's"), "'it'\\''s'");
+    }
+
+    #[test]
+    fn display_state() {
+        let dump = "    mBaseDisplayInfo=DisplayInfo{\"Built-in Screen\", displayId 0, displayGroupId 0, rotation 0, state OFF, committedState OFF, type INTERNAL}\n\
+                    \x20   mBaseDisplayInfo=DisplayInfo{\"scrcpy\", displayId 65, displayGroupId 0, FLAG_PRESENTATION, rotation 0, state DOZE_SUSPEND, committedState UNKNOWN, type VIRTUAL}\n";
+        assert_eq!(parse_display_state(dump, 65).as_deref(), Some("DOZE_SUSPEND"));
+        assert_eq!(parse_display_state(dump, 0).as_deref(), Some("OFF"));
+        assert_eq!(parse_display_state(dump, 6), None);
     }
 
     #[test]
