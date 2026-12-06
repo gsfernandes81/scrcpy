@@ -111,63 +111,151 @@ pub fn unlock_if_needed(
     }
 }
 
-/// Open a phone app in its own window (a virtual display), unlocking first if
-/// needed. The phone is locked again afterwards: apps on the virtual display
+/// What to show in a scrcpy window
+pub enum Target {
+    /// A phone app, in its own virtual display
+    App { package: String, name: String },
+    /// The phone screen itself
+    PhoneScreen,
+}
+
+/// Client area of the window to open, in physical pixels
+#[derive(Clone, Copy, Debug)]
+pub struct Geometry {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Records how long each step takes (logs/timing.log), to know what to
+/// optimize
+struct Timing {
+    start: Instant,
+    last: Instant,
+    steps: Vec<String>,
+}
+
+impl Timing {
+    fn new() -> Self {
+        let now = Instant::now();
+        Self {
+            start: now,
+            last: now,
+            steps: Vec::new(),
+        }
+    }
+
+    fn step(&mut self, name: &str) {
+        let now = Instant::now();
+        self.steps.push(format!("{name} {} ms", (now - self.last).as_millis()));
+        self.last = now;
+    }
+
+    fn write(&self, what: &str) {
+        use std::io::Write;
+        let line = format!(
+            "{what}: {} (total {} ms)\n",
+            self.steps.join(", "),
+            (Instant::now() - self.start).as_millis()
+        );
+        let _ = std::fs::create_dir_all(crate::procs::log_dir());
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(crate::procs::log_dir().join("timing.log"))
+        {
+            let _ = f.write_all(line.as_bytes());
+        }
+    }
+}
+
+/// Open a scrcpy window for a phone app (in its own virtual display) or for
+/// the phone screen, unlocking the phone first if needed.
+///
+/// `on_window` is called with the scrcpy process id as soon as its window is
+/// visible (to hand over from the splash window).
+///
+/// For apps, the phone is locked again afterwards: apps on a virtual display
 /// keep working while the phone itself still asks for the PIN.
-pub fn open_app(
+pub fn launch(
     config: &Config,
-    package: &str,
-    name: &str,
+    target: &Target,
+    geometry: Option<Geometry>,
     unlocker: &Unlocker,
+    on_window: &dyn Fn(u32),
     progress: &dyn Fn(&str),
     cancel: &AtomicBool,
 ) -> Result<(), String> {
+    let mut timing = Timing::new();
     progress("Connecting to the phone...");
     let serial = phone::connect(config)?;
+    timing.step("connect");
     let unlocked_here = unlock_if_needed(&serial, config, unlocker, progress, cancel)?;
+    timing.step(if unlocked_here { "unlock" } else { "lock check" });
     if cancel.load(Ordering::Relaxed) {
         return Err(CANCELLED.into());
     }
 
-    progress(&format!("Opening {name}..."));
-    let mut args = vec![
-        format!("--serial={serial}"),
-        format!("--window-title={name} ({})", config.phone_name),
-        format!("--new-display={}/{}", config.display_size.trim(), config.dpi),
-        "--flex-display".into(),
-        "--no-vd-system-decorations".into(),
-        format!("--start-app={package}"),
-    ];
-    args.extend(split_args(&config.app_args));
-    let mut scrcpy =
-        Scrcpy::spawn(&format!("app-{package}"), &args).map_err(|e| format!("Cannot start scrcpy: {e}"))?;
-    if !scrcpy.wait_window(Duration::from_secs(20)) {
-        return Err(format!("scrcpy stopped:\n{}", scrcpy.log_tail(12)));
+    let (log_name, mut args) = match target {
+        Target::App { package, name } => {
+            progress(&format!("Starting {name}..."));
+            (
+                format!("app-{package}"),
+                vec![
+                    format!("--serial={serial}"),
+                    format!("--window-title={name} ({})", config.phone_name),
+                    format!("--new-display={}/{}", config.display_size.trim(), config.dpi),
+                    "--flex-display".into(),
+                    "--no-vd-system-decorations".into(),
+                    format!("--start-app={package}"),
+                ],
+            )
+        }
+        Target::PhoneScreen => {
+            progress("Starting...");
+            (
+                "phone".to_string(),
+                vec![
+                    format!("--serial={serial}"),
+                    format!("--window-title={}", config.phone_name),
+                ],
+            )
+        }
+    };
+    if let Some(g) = geometry {
+        args.push(format!("--window-x={}", g.x));
+        args.push(format!("--window-y={}", g.y));
+        args.push(format!("--window-width={}", g.width));
+        args.push(format!("--window-height={}", g.height));
     }
+    args.extend(split_args(&config.app_args));
 
-    if unlocked_here && config.relock_after_unlock {
+    let mut scrcpy = Scrcpy::spawn(&log_name, &args).map_err(|e| format!("Cannot start scrcpy: {e}"))?;
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = scrcpy.child.kill();
+            return Err(CANCELLED.into());
+        }
+        if scrcpy.wait_window(Duration::from_millis(500)) {
+            break;
+        }
+        if scrcpy.has_exited() {
+            return Err(format!("scrcpy stopped:\n{}", scrcpy.log_tail(12)));
+        }
+        if Instant::now() - timing.last > Duration::from_secs(30) {
+            return Err(format!("scrcpy did not open its window:\n{}", scrcpy.log_tail(12)));
+        }
+    }
+    timing.step("scrcpy window");
+    on_window(scrcpy.child.id());
+
+    if unlocked_here && config.relock_after_unlock && matches!(target, Target::App { .. }) {
         std::thread::sleep(Duration::from_millis(1500));
         phone::lock(&serial);
     }
+    timing.write(&log_name);
     // Leave scrcpy running on its own
-    Ok(())
-}
-
-/// Mirror the phone screen itself (unlocking it first: the lock screen cannot
-/// be captured)
-pub fn mirror_phone(config: &Config, unlocker: &Unlocker, progress: &dyn Fn(&str)) -> Result<(), String> {
-    progress("Connecting to the phone...");
-    let serial = phone::connect(config)?;
-    unlock_if_needed(&serial, config, unlocker, progress, &AtomicBool::new(false))?;
-    let mut args = vec![
-        format!("--serial={serial}"),
-        format!("--window-title={}", config.phone_name),
-    ];
-    args.extend(split_args(&config.app_args));
-    let mut scrcpy = Scrcpy::spawn("phone", &args).map_err(|e| format!("Cannot start scrcpy: {e}"))?;
-    if !scrcpy.wait_window(Duration::from_secs(20)) {
-        return Err(format!("scrcpy stopped:\n{}", scrcpy.log_tail(12)));
-    }
     Ok(())
 }
 

@@ -24,7 +24,7 @@ slint::include_modules!();
 
 enum Mode {
     Main { start_call: bool },
-    OpenApp { package: String, name: String },
+    Launch(flows::Target),
 }
 
 fn parse_args() -> Mode {
@@ -37,7 +37,10 @@ fn parse_args() -> Mode {
     };
     if let Some(package) = value("--open-app") {
         let name = value("--name").unwrap_or_else(|| package.clone());
-        return Mode::OpenApp { package, name };
+        return Mode::Launch(flows::Target::App { package, name });
+    }
+    if args.iter().any(|a| a == "--phone-screen") {
+        return Mode::Launch(flows::Target::PhoneScreen);
     }
     Mode::Main {
         start_call: args.iter().any(|a| a == "--call-audio"),
@@ -46,7 +49,7 @@ fn parse_args() -> Mode {
 
 fn main() -> Result<(), slint::PlatformError> {
     match parse_args() {
-        Mode::OpenApp { package, name } => run_open_app(package, name),
+        Mode::Launch(target) => run_splash(target),
         Mode::Main { start_call } => run_main(start_call),
     }
 }
@@ -63,150 +66,261 @@ fn hwnd_of(window: &slint::Window) -> Option<isize> {
 }
 
 thread_local! {
-    static UNLOCK_WINDOW: RefCell<Option<UnlockWindow>> = const { RefCell::new(None) };
+    /// Where to send the PIN typed in the splash window
+    static PIN_TX: RefCell<Option<Sender<Option<flows::PinAnswer>>>> = const { RefCell::new(None) };
 }
 
-type PinSender = Rc<RefCell<Option<Sender<Option<flows::PinAnswer>>>>>;
-
-fn send_pin(tx: &PinSender, answer: Option<flows::PinAnswer>) {
-    if let Some(tx) = tx.borrow_mut().take() {
+fn send_pin(answer: Option<flows::PinAnswer>) {
+    if let Some(tx) = PIN_TX.with(|cell| cell.borrow_mut().take()) {
         let _ = tx.send(answer);
     }
 }
 
-/// UI thread: show the PIN dialog, the answer is sent to `tx`
-fn show_unlock_window(
-    phone_name: String,
-    app_name: String,
-    error: Option<String>,
-    tx: Sender<Option<flows::PinAnswer>>,
-) {
-    let tx: PinSender = Rc::new(RefCell::new(Some(tx)));
-    let Ok(window) = UnlockWindow::new() else {
-        send_pin(&tx, None);
-        return;
+/// Initial splash/scrcpy window size and position (physical pixels)
+fn initial_geometry(config: &Config, target: &flows::Target) -> flows::Geometry {
+    let (ax, ay, aw, ah) = procs::work_area();
+    let (max_w, max_h) = (aw as f64 * 0.85, ah as f64 * 0.85);
+    let (w, h) = match target {
+        flows::Target::App { .. } => {
+            let (w, h) = config
+                .display_size
+                .trim()
+                .split_once('x')
+                .and_then(|(w, h)| Some((w.parse::<f64>().ok()?, h.parse::<f64>().ok()?)))
+                .unwrap_or((1600.0, 1000.0));
+            let scale = (max_w / w).min(max_h / h).min(1.0);
+            (w * scale, h * scale)
+        }
+        // Portrait phone screen
+        flows::Target::PhoneScreen => (max_h * 0.47, max_h),
     };
-    window.set_phone_name(phone_name.into());
-    window.set_app_name(app_name.into());
-    window.set_error(error.unwrap_or_default().into());
-    window.on_submit({
-        let weak = window.as_weak();
-        let tx = tx.clone();
+    let (w, h) = (w.max(320.0) as i32, h.max(320.0) as i32);
+    flows::Geometry {
+        x: ax + (aw - w) / 2,
+        y: ay + (ah - h) / 2,
+        width: w as u32,
+        height: h as u32,
+    }
+}
+
+struct Splash {
+    window: SplashWindow,
+    config: Config,
+    target: flows::Target,
+    cancel: Arc<AtomicBool>,
+    worker: RefCell<Option<std::thread::JoinHandle<()>>>,
+}
+
+/// Do the work in the background: connect, unlock (PIN asked in the splash),
+/// start scrcpy, then hand over to the scrcpy window
+fn start_splash_worker(splash: &Rc<Splash>) {
+    let window = &splash.window;
+    window.set_state("progress".into());
+    window.set_message("Connecting...".into());
+    let weak = window.as_weak();
+    let hwnd = hwnd_of(window.window());
+    let size = window.window().size();
+    let geometry = hwnd.and_then(procs::client_origin).map(|(x, y)| flows::Geometry {
+        x,
+        y,
+        width: size.width,
+        height: size.height,
+    });
+    let config = splash.config.clone();
+    let target = match &splash.target {
+        flows::Target::App { package, name } => flows::Target::App {
+            package: package.clone(),
+            name: name.clone(),
+        },
+        flows::Target::PhoneScreen => flows::Target::PhoneScreen,
+    };
+    let cancel = splash.cancel.clone();
+    let handle = std::thread::spawn(move || {
+        let progress = {
+            let weak = weak.clone();
+            move |msg: &str| {
+                let msg = SharedString::from(msg);
+                let _ = weak.upgrade_in_event_loop(move |w| {
+                    if w.get_state() == "progress" {
+                        w.set_message(msg);
+                    }
+                });
+            }
+        };
+        let ask = {
+            let weak = weak.clone();
+            move |error: Option<String>| {
+                let (tx, rx) = std::sync::mpsc::channel();
+                weak.upgrade_in_event_loop(move |w| {
+                    PIN_TX.with(|cell| *cell.borrow_mut() = Some(tx));
+                    w.set_pin_error(error.unwrap_or_default().into());
+                    w.set_state("pin".into());
+                    w.invoke_focus_pin();
+                })
+                .ok()?;
+                rx.recv().ok().flatten()
+            }
+        };
+        let on_window = {
+            let weak = weak.clone();
+            move |pid: u32| {
+                // Put the scrcpy window exactly where the splash is, then hide
+                // the splash: it looks like the splash turned into the app
+                if let Some(hwnd) = hwnd {
+                    procs::place_window_over(pid, hwnd);
+                }
+                let _ = weak.upgrade_in_event_loop(|w| {
+                    let _ = w.hide();
+                });
+            }
+        };
+        let unlocker = flows::Unlocker { ask_pin: &ask, hwnd };
+        let result = flows::launch(&config, &target, geometry, &unlocker, &on_window, &progress, &cancel);
+        let _ = weak.upgrade_in_event_loop(move |w| match result {
+            Err(e) if !e.is_empty() => {
+                w.set_state("error".into());
+                w.set_message(e.into());
+                let _ = w.show();
+            }
+            Err(_) => {
+                let _ = slint::quit_event_loop();
+            }
+            Ok(()) => {}
+        });
+    });
+    *splash.worker.borrow_mut() = Some(handle);
+}
+
+/// Open an app (Start menu shortcut, or the main window) or the phone screen:
+/// a splash window appears immediately where the scrcpy window will be
+fn run_splash(target: flows::Target) -> Result<(), slint::PlatformError> {
+    let config = Config::load();
+    let window = SplashWindow::new()?;
+    window.set_phone_name(config.phone_name.clone().into());
+    match &target {
+        flows::Target::App { package, name } => {
+            window.set_app_name(name.clone().into());
+            window.set_initial(
+                name.chars()
+                    .next()
+                    .map(|c| c.to_uppercase().to_string())
+                    .unwrap_or_default()
+                    .into(),
+            );
+            let icon = phone::cached_apps()
+                .into_iter()
+                .find(|a| &a.package == package)
+                .and_then(|a| load_icon(&a));
+            if let Some(icon) = icon {
+                window.set_app_icon(icon);
+                window.set_has_icon(true);
+            }
+        }
+        flows::Target::PhoneScreen => {
+            window.set_app_name(config.phone_name.clone().into());
+            if let Ok(icon) = Image::load_from_path(&procs::app_dir().join("icon.png")) {
+                window.set_app_icon(icon);
+                window.set_has_icon(true);
+            } else {
+                window.set_initial(config.phone_name.chars().next().unwrap_or('P').to_string().into());
+            }
+        }
+    }
+    let g = initial_geometry(&config, &target);
+    window.window().set_size(slint::PhysicalSize::new(g.width, g.height));
+    window.window().set_position(slint::PhysicalPosition::new(g.x, g.y));
+
+    let splash = Rc::new(Splash {
+        window,
+        config,
+        target,
+        cancel: Arc::new(AtomicBool::new(false)),
+        worker: RefCell::new(None),
+    });
+
+    let cancel_all = {
+        let cancel = splash.cancel.clone();
         move || {
-            let window = weak.unwrap();
-            let pin = window.get_pin().to_string();
+            cancel.store(true, Ordering::Relaxed);
+            send_pin(None);
+            let _ = slint::quit_event_loop();
+        }
+    };
+    splash.window.on_cancel({
+        let cancel_all = cancel_all.clone();
+        move || cancel_all()
+    });
+    splash.window.window().on_close_requested({
+        let cancel_all = cancel_all.clone();
+        move || {
+            cancel_all();
+            slint::CloseRequestResponse::HideWindow
+        }
+    });
+    splash.window.on_submit_pin({
+        let weak = splash.window.as_weak();
+        move || {
+            let w = weak.unwrap();
+            let pin = w.get_pin().to_string();
             if pin.is_empty() {
                 return;
             }
-            window.set_pin("".into());
-            send_pin(
-                &tx,
-                Some(flows::PinAnswer {
-                    pin,
-                    remember: window.get_remember(),
-                }),
-            );
-            let _ = window.hide();
+            w.set_pin("".into());
+            w.set_state("progress".into());
+            w.set_message("Unlocking...".into());
+            send_pin(Some(flows::PinAnswer {
+                pin,
+                remember: w.get_remember(),
+            }));
         }
     });
-    window.on_cancel({
-        let weak = window.as_weak();
-        let tx = tx.clone();
+    splash.window.on_retry({
+        let splash = Rc::downgrade(&splash);
         move || {
-            send_pin(&tx, None);
-            let _ = weak.unwrap().hide();
-        }
-    });
-    window.window().on_close_requested({
-        let tx = tx.clone();
-        move || {
-            send_pin(&tx, None);
-            slint::CloseRequestResponse::HideWindow
-        }
-    });
-    let _ = window.show();
-    UNLOCK_WINDOW.with(|cell| *cell.borrow_mut() = Some(window));
-}
-
-/// Worker thread: ask for the phone PIN and wait for the answer
-fn ask_pin_blocking(phone_name: &str, app_name: &str, error: Option<String>) -> Option<flows::PinAnswer> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    let (phone_name, app_name) = (phone_name.to_string(), app_name.to_string());
-    slint::invoke_from_event_loop(move || show_unlock_window(phone_name, app_name, error, tx)).ok()?;
-    rx.recv().ok().flatten()
-}
-
-/// Start menu app shortcut: small progress window, PIN prompt if the phone
-/// is locked, then the app window
-fn run_open_app(package: String, name: String) -> Result<(), slint::PlatformError> {
-    let config = Config::load();
-    let window = ProgressWindow::new()?;
-    window.set_message(format!("Opening {name}...").into());
-
-    let cancel = Arc::new(AtomicBool::new(false));
-    window.on_dismiss({
-        let cancel = cancel.clone();
-        move || {
-            cancel.store(true, Ordering::Relaxed);
-            let _ = slint::quit_event_loop();
-        }
-    });
-    window.window().on_close_requested({
-        let cancel = cancel.clone();
-        move || {
-            cancel.store(true, Ordering::Relaxed);
-            let _ = slint::quit_event_loop();
-            slint::CloseRequestResponse::HideWindow
+            if let Some(splash) = splash.upgrade() {
+                let finished = splash.worker.borrow().as_ref().map(|h| h.is_finished()).unwrap_or(true);
+                if finished {
+                    start_splash_worker(&splash);
+                }
+            }
         }
     });
 
-    // Start the work once the window is shown (its handle is needed for
-    // Windows Hello)
-    let worker = Rc::new(RefCell::new(None));
-    slint::Timer::single_shot(Duration::from_millis(50), {
-        let weak = window.as_weak();
-        let cancel = cancel.clone();
-        let worker = worker.clone();
+    splash.window.show()?;
+    // Start once the window is shown (its handle and position are needed)
+    slint::Timer::single_shot(Duration::from_millis(30), {
+        let splash = Rc::downgrade(&splash);
         move || {
-            let hwnd = weak.upgrade().and_then(|w| hwnd_of(w.window()));
-            let handle = std::thread::spawn(move || {
-                let progress = {
-                    let weak = weak.clone();
-                    move |msg: &str| {
-                        let msg = SharedString::from(msg);
-                        let _ = weak.upgrade_in_event_loop(move |w| w.set_message(msg));
-                    }
-                };
-                let ask = {
-                    let (phone, app) = (config.phone_name.clone(), name.clone());
-                    move |error: Option<String>| ask_pin_blocking(&phone, &app, error)
-                };
-                let unlocker = flows::Unlocker { ask_pin: &ask, hwnd };
-                let result = flows::open_app(&config, &package, &name, &unlocker, &progress, &cancel);
-                let _ = weak.upgrade_in_event_loop(move |w| match result {
-                    Err(e) if !e.is_empty() => {
-                        w.set_is_error(true);
-                        w.set_message(e.into());
-                    }
-                    _ => {
-                        let _ = slint::quit_event_loop();
-                    }
-                });
-            });
-            *worker.borrow_mut() = Some(handle);
+            if let Some(splash) = splash.upgrade() {
+                start_splash_worker(&splash);
+            }
         }
     });
+    slint::run_event_loop()?;
 
-    window.run()?;
-    cancel.store(true, Ordering::Relaxed);
-    if let Some(handle) = worker.borrow_mut().take() {
-        // The PIN dialog may be waiting for an answer: the worker only waits
-        // for it if the event loop is still running, so do not block on it
-        if handle.is_finished() {
-            let _ = handle.join();
+    // The splash is hidden once scrcpy shows its window: let the worker finish
+    // (it may lock the phone again), but do not wait forever
+    if let Some(handle) = splash.worker.borrow_mut().take() {
+        for _ in 0..100 {
+            if handle.is_finished() {
+                let _ = handle.join();
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
         }
     }
     Ok(())
+}
+
+/// Run the launcher itself again (app windows are opened by separate
+/// processes, like from the Start menu)
+fn spawn_self(args: &[&str]) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    std::process::Command::new(exe)
+        .args(args)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 struct State {
@@ -454,27 +568,10 @@ fn run_main(start_call: bool) -> Result<(), slint::PlatformError> {
         move |package| {
             let ui = weak.unwrap();
             let Some(app) = find_app(&package) else { return };
-            let config = config();
-            let hwnd = hwnd_of(ui.window());
-            run_job(
-                &ui,
-                move |progress| {
-                    let ask = {
-                        let (phone, app) = (config.phone_name.clone(), app.name.clone());
-                        move |error: Option<String>| ask_pin_blocking(&phone, &app, error)
-                    };
-                    let unlocker = flows::Unlocker { ask_pin: &ask, hwnd };
-                    flows::open_app(
-                        &config,
-                        &app.package,
-                        &app.name,
-                        &unlocker,
-                        progress,
-                        &AtomicBool::new(false),
-                    )
-                },
-                |_, _| {},
-            );
+            match spawn_self(&["--open-app", &app.package, "--name", &app.name]) {
+                Ok(()) => set_message(&ui, &format!("Opening {}...", app.name), false),
+                Err(e) => set_message(&ui, &e, true),
+            }
         }
     });
     ui.on_toggle_app_shortcut({
@@ -500,19 +597,10 @@ fn run_main(start_call: bool) -> Result<(), slint::PlatformError> {
         let weak = ui.as_weak();
         move || {
             let ui = weak.unwrap();
-            let config = config();
-            let hwnd = hwnd_of(ui.window());
-            run_job(
-                &ui,
-                move |progress| {
-                    let ask = {
-                        let phone = config.phone_name.clone();
-                        move |error: Option<String>| ask_pin_blocking(&phone, "", error)
-                    };
-                    flows::mirror_phone(&config, &flows::Unlocker { ask_pin: &ask, hwnd }, progress)
-                },
-                |_, _| {},
-            );
+            match spawn_self(&["--phone-screen"]) {
+                Ok(()) => set_message(&ui, "Opening the phone screen...", false),
+                Err(e) => set_message(&ui, &e, true),
+            }
         }
     });
 

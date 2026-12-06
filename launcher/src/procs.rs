@@ -97,19 +97,22 @@ impl Scrcpy {
         !matches!(self.child.try_wait(), Ok(None))
     }
 
-    /// Wait until the scrcpy window is shown. Returns false if scrcpy exited.
+    /// Wait (at most `timeout`) until the scrcpy window is shown. Returns
+    /// true if it is.
     pub fn wait_window(&mut self, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
-        while Instant::now() < deadline {
+        loop {
             if self.has_exited() {
                 return false;
             }
             if has_visible_window(self.child.id()) {
                 return true;
             }
-            std::thread::sleep(Duration::from_millis(250));
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
         }
-        !self.has_exited()
     }
 
     pub fn log_tail(&self, lines: usize) -> String {
@@ -121,8 +124,12 @@ impl Scrcpy {
 
 #[cfg(windows)]
 mod win {
-    use windows_sys::Win32::Foundation::{HWND, LPARAM};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowThreadProcessId, IsWindowVisible};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+    use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, SetForegroundWindow, SetWindowPos,
+        SystemParametersInfoW, HWND_TOP, SPI_GETWORKAREA, SWP_SHOWWINDOW,
+    };
 
     struct Search {
         pid: u32,
@@ -146,6 +153,83 @@ mod win {
         }
         search.found
     }
+
+    /// Move the window of `pid` exactly over `target` and bring it to front
+    pub fn place_over(pid: u32, target: isize) {
+        let Some(&hwnd) = visible_windows(pid).first() else {
+            return;
+        };
+        let mut r = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        unsafe {
+            if GetWindowRect(target as HWND, &mut r) != 0 {
+                SetWindowPos(
+                    hwnd,
+                    HWND_TOP,
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top,
+                    SWP_SHOWWINDOW,
+                );
+            }
+            SetForegroundWindow(hwnd);
+        }
+    }
+
+    pub fn client_origin(hwnd: isize) -> Option<(i32, i32)> {
+        let mut p = POINT { x: 0, y: 0 };
+        (unsafe { ClientToScreen(hwnd as HWND, &mut p) } != 0).then_some((p.x, p.y))
+    }
+
+    pub fn work_area() -> (i32, i32, i32, i32) {
+        let mut r = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        unsafe {
+            SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut r as *mut RECT as *mut _, 0);
+        }
+        (r.left, r.top, r.right - r.left, r.bottom - r.top)
+    }
+}
+
+#[cfg(windows)]
+pub fn place_window_over(pid: u32, target: isize) {
+    win::place_over(pid, target);
+}
+
+#[cfg(not(windows))]
+pub fn place_window_over(_pid: u32, _target: isize) {}
+
+/// Work area of the primary screen (without the taskbar), in physical pixels:
+/// (x, y, width, height)
+#[cfg(windows)]
+pub fn work_area() -> (i32, i32, i32, i32) {
+    win::work_area()
+}
+
+#[cfg(not(windows))]
+pub fn work_area() -> (i32, i32, i32, i32) {
+    (0, 0, 1920, 1080)
+}
+
+/// Screen position of the top-left corner of a window's client area, in
+/// physical pixels
+#[cfg(windows)]
+pub fn client_origin(hwnd: isize) -> Option<(i32, i32)> {
+    win::client_origin(hwnd)
+}
+
+#[cfg(not(windows))]
+pub fn client_origin(_hwnd: isize) -> Option<(i32, i32)> {
+    None
 }
 
 #[cfg(windows)]
