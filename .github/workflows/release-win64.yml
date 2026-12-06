@@ -5,6 +5,10 @@ name: Windows release (client audio)
 #
 # - push to master / manual run: refreshes the rolling "latest" release
 # - push of a tag (v*): creates a release named after the tag
+# - push to a claude/* branch: builds and tests only (no release)
+#
+# The zip also contains scrcpy-launcher.exe (launcher/), a GUI to open phone
+# apps from the Start menu and to toggle call audio.
 #
 # The upstream release workflow (release.yml) is left untouched.
 
@@ -13,6 +17,7 @@ on:
   push:
     branches:
       - master
+      - 'claude/**'
     tags:
       - 'v*'
 
@@ -112,12 +117,38 @@ jobs:
           name: build-win64-intermediate
           path: release/work/build-win64/dist-tar/
 
+  build-launcher:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: launcher
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install dependencies
+        run: |
+          sudo apt update
+          sudo apt install -y gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64
+          rustup target add x86_64-pc-windows-gnu
+
+      - name: Test
+        run: cargo test
+
+      - name: Build
+        run: cargo build --release --target x86_64-pc-windows-gnu
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: scrcpy-launcher
+          path: launcher/target/x86_64-pc-windows-gnu/release/scrcpy-launcher.exe
+
   release:
     needs:
       - version
       - test-scrcpy-server
       - build-scrcpy-server
       - build-win64
+      - build-launcher
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -144,6 +175,11 @@ jobs:
           cd release/work/build-win64
           tar xf dist-tar/dist.tar.gz
 
+      - uses: actions/download-artifact@v8
+        with:
+          name: scrcpy-launcher
+          path: release/work/build-win64/dist/
+
       - name: Package
         run: release/package_client.sh win64 zip
 
@@ -153,6 +189,7 @@ jobs:
           path: release/output
 
       - name: Publish release
+        if: github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/')
         run: |
           zip=$(ls release/output/scrcpy-win64-*.zip)
           sha256sum "$zip" | tee release/output/SHA256SUMS
@@ -163,7 +200,7 @@ jobs:
               gh release create "$TAG" "$zip" release/output/SHA256SUMS \
                   --target "$GITHUB_SHA" --prerelease \
                   --title "Latest Windows build ($VERSION)" \
-                  --notes "Built from $GITHUB_SHA. Includes client audio (--client-audio-source)."
+                  --notes "Built from $GITHUB_SHA. Includes client audio (--client-audio-source) and scrcpy-launcher.exe (open phone apps from the Start menu, call audio)."
           else
               gh release create "$TAG" "$zip" release/output/SHA256SUMS \
                   --title "$TAG (tapline)" --generate-notes

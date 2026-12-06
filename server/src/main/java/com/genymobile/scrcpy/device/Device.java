@@ -239,7 +239,7 @@ public final class Device {
     }
 
     @SuppressLint("QueryPermissionsNeeded")
-    private static List<ApplicationInfo> getLaunchableApps(PackageManager pm) {
+    static List<ApplicationInfo> getLaunchableApps(PackageManager pm) {
         List<ApplicationInfo> result = new ArrayList<>();
         for (ApplicationInfo appInfo : pm.getInstalledApplications(PackageManager.GET_META_DATA)) {
             if (appInfo.enabled && getLaunchIntent(pm, appInfo.packageName) != null) {

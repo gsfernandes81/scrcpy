@@ -1,0 +1,412 @@
+//! Phone operations over adb.
+
+use crate::config::Config;
+use crate::procs::{self, run};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+fn s(v: &str) -> String {
+    v.to_string()
+}
+
+fn adb(args: &[&str]) -> String {
+    let args: Vec<String> = args.iter().map(|a| s(a)).collect();
+    run(&procs::adb_exe(), &args).map(|o| o.text).unwrap_or_default()
+}
+
+fn adb_s(serial: &str, args: &[&str]) -> String {
+    let mut all = vec!["-s", serial];
+    all.extend_from_slice(args);
+    adb(&all)
+}
+
+pub fn parse_devices(output: &str) -> Vec<String> {
+    output
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split_whitespace();
+            match (parts.next(), parts.next()) {
+                (Some(serial), Some("device")) => Some(serial.to_string()),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+fn pick_device(devices: &[String], preferred: &str) -> Option<String> {
+    if !preferred.is_empty() {
+        if let Some(d) = devices.iter().find(|d| d.contains(preferred)) {
+            return Some(d.clone());
+        }
+    }
+    devices.first().cloned()
+}
+
+/// Find the phone. If none is found, restart the adb server so that it
+/// rediscovers paired phones (wireless debugging) on the network.
+pub fn connect(config: &Config) -> Result<String, String> {
+    if let Some(d) = pick_device(&parse_devices(&adb(&["devices"])), &config.device_id) {
+        return Ok(d);
+    }
+    reconnect(config)
+}
+
+/// Restart the adb server (even if a stale connection is listed) and wait for
+/// the phone to be rediscovered
+pub fn reconnect(config: &Config) -> Result<String, String> {
+    adb(&["kill-server"]);
+    adb(&["start-server"]);
+    for _ in 0..30 {
+        if let Some(d) = pick_device(&parse_devices(&adb(&["devices"])), &config.device_id) {
+            return Ok(d);
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    Err(s(
+        "Phone not found. Check that Wireless debugging is on (or that the phone is \
+           plugged in) and that it is paired with this computer.",
+    ))
+}
+
+pub struct DeviceInfo {
+    pub model: String,
+    pub serial_no: String,
+}
+
+pub fn device_info(serial: &str) -> DeviceInfo {
+    DeviceInfo {
+        model: adb_s(serial, &["shell", "getprop", "ro.product.model"])
+            .trim()
+            .to_string(),
+        serial_no: adb_s(serial, &["shell", "getprop", "ro.serialno"]).trim().to_string(),
+    }
+}
+
+/// Parse `dumpsys trust`: is the current user's device locked?
+pub fn parse_trust_locked(output: &str) -> Option<bool> {
+    for line in output.lines() {
+        if line.contains("(current)") {
+            if let Some(pos) = line.find("deviceLocked=") {
+                let value: String = line[pos + 13..].chars().take_while(|c| c.is_alphanumeric()).collect();
+                return Some(value == "1" || value == "true");
+            }
+        }
+    }
+    None
+}
+
+/// True if using the phone requires its PIN/password/pattern
+pub fn is_locked(serial: &str) -> bool {
+    if let Some(locked) = parse_trust_locked(&adb_s(serial, &["shell", "dumpsys", "trust"])) {
+        return locked;
+    }
+    let window = adb_s(serial, &["shell", "dumpsys", "window"]);
+    [
+        "mDreamingLockscreen=true",
+        "mShowingLockscreen=true",
+        "isKeyguardShowing=true",
+        "mKeyguardShowing=true",
+    ]
+    .iter()
+    .any(|p| window.contains(p))
+}
+
+/// Turn the screen on and bring up the PIN/password entry
+pub fn show_unlock_prompt(serial: &str) {
+    adb_s(serial, &["shell", "input", "keyevent", "KEYCODE_WAKEUP"]);
+    adb_s(serial, &["shell", "wm", "dismiss-keyguard"]);
+}
+
+/// Lock the phone (like pressing the power button)
+pub fn lock(serial: &str) {
+    if !is_locked(serial) {
+        adb_s(serial, &["shell", "input", "keyevent", "KEYCODE_POWER"]);
+    }
+}
+
+pub fn bluetooth_enabled(serial: &str) -> Option<bool> {
+    match adb_s(serial, &["shell", "settings", "get", "global", "bluetooth_on"]).trim() {
+        "1" => Some(true),
+        "0" => Some(false),
+        _ => None,
+    }
+}
+
+pub fn set_bluetooth(serial: &str, enabled: bool) -> Result<(), String> {
+    let action = if enabled { "enable" } else { "disable" };
+    adb_s(serial, &["shell", "cmd", "bluetooth_manager", action]);
+    // The state changes asynchronously
+    for _ in 0..20 {
+        if bluetooth_enabled(serial) == Some(enabled) {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    // Older devices
+    adb_s(serial, &["shell", "svc", "bluetooth", action]);
+    for _ in 0..12 {
+        if bluetooth_enabled(serial) == Some(enabled) {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    Err(format!("Could not {action} the phone Bluetooth"))
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct App {
+    pub package: String,
+    pub name: String,
+    pub system: bool,
+    pub icon: Option<PathBuf>,
+}
+
+pub fn parse_apps_tsv(text: &str, icon_dir: &Path) -> Vec<App> {
+    let mut apps: Vec<App> = text
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split('\t');
+            let package = fields.next()?.trim();
+            let name = fields.next()?.trim();
+            let system = fields.next().map(|f| f.trim() == "1").unwrap_or(false);
+            if package.is_empty() {
+                return None;
+            }
+            let icon = icon_dir.join(format!("{package}.png"));
+            Some(App {
+                package: package.to_string(),
+                name: if name.is_empty() {
+                    package.to_string()
+                } else {
+                    name.to_string()
+                },
+                system,
+                icon: icon.exists().then_some(icon),
+            })
+        })
+        .collect();
+    apps.sort_by_key(|a| a.name.to_lowercase());
+    apps
+}
+
+pub fn parse_scrcpy_version(output: &str) -> Option<String> {
+    output
+        .lines()
+        .find_map(|l| {
+            l.trim()
+                .strip_prefix("scrcpy ")
+                .map(|v| v.split_whitespace().next().unwrap_or("").to_string())
+        })
+        .filter(|v| !v.is_empty())
+}
+
+pub fn apps_cache_dir() -> PathBuf {
+    crate::config::data_dir().join("apps")
+}
+
+/// Load the app list exported previously
+pub fn cached_apps() -> Vec<App> {
+    let dir = apps_cache_dir();
+    std::fs::read_to_string(dir.join("apps.tsv"))
+        .map(|t| parse_apps_tsv(&t, &dir))
+        .unwrap_or_default()
+}
+
+/// Export the list of launchable apps with their icons, using scrcpy-server
+/// (export_app_icons option of this fork)
+pub fn export_apps(serial: &str) -> Result<Vec<App>, String> {
+    const REMOTE_JAR: &str = "/data/local/tmp/scrcpy-launcher.jar";
+    const REMOTE_DIR: &str = "/data/local/tmp/scrcpy-launcher-apps";
+
+    let version_output = run(&procs::scrcpy_exe(), &[s("--version")]).map_err(|e| format!("Cannot run scrcpy: {e}"))?;
+    let version = parse_scrcpy_version(&version_output.text).ok_or("Cannot get the scrcpy version")?;
+
+    let server = procs::server_path();
+    let push = adb_s(serial, &["push", &server.to_string_lossy(), REMOTE_JAR]);
+    if !push.contains("pushed") {
+        return Err(format!("Cannot push scrcpy-server: {}", push.trim()));
+    }
+    let command = format!(
+        "rm -rf {REMOTE_DIR}; CLASSPATH={REMOTE_JAR} app_process / com.genymobile.scrcpy.Server {version} \
+         export_app_icons={REMOTE_DIR}"
+    );
+    let output = adb_s(serial, &["shell", &command]);
+
+    let local_parent = crate::config::data_dir().join("export");
+    let _ = std::fs::remove_dir_all(&local_parent);
+    std::fs::create_dir_all(&local_parent).map_err(|e| e.to_string())?;
+    adb_s(serial, &["pull", REMOTE_DIR, &local_parent.to_string_lossy()]);
+    adb_s(serial, &["shell", &format!("rm -rf {REMOTE_DIR} {REMOTE_JAR}")]);
+
+    let pulled = local_parent.join("scrcpy-launcher-apps");
+    if !pulled.join("apps.tsv").exists() {
+        return Err(format!("Could not list the phone apps:\n{}", output.trim()));
+    }
+    let cache = apps_cache_dir();
+    let _ = std::fs::remove_dir_all(&cache);
+    std::fs::rename(&pulled, &cache).map_err(|e| e.to_string())?;
+    Ok(cached_apps())
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mic {
+    pub label: String,
+    pub source: String,
+}
+
+/// Parse the output of `scrcpy --list-client-audio-sources`
+pub fn parse_mics(output: &str) -> Vec<Mic> {
+    let mut mics = Vec::new();
+    let mut in_list = false;
+    for line in output.lines() {
+        let content = line.trim_start_matches("INFO:").trim();
+        if content.starts_with("Available audio sources") {
+            in_list = true;
+            continue;
+        }
+        if !in_list {
+            continue;
+        }
+        if content.starts_with("How to use") {
+            break;
+        }
+        if content.is_empty() || content.starts_with("No audio input") {
+            continue;
+        }
+        let (name, desc) = match content.find(" (") {
+            Some(pos) => (
+                &content[..pos],
+                content[pos + 2..].strip_suffix(')').unwrap_or(&content[pos + 2..]),
+            ),
+            None => (content, ""),
+        };
+        if name.starts_with("@device") {
+            // DirectShow: use the friendly name, like ffmpeg does
+            if !desc.is_empty() {
+                mics.push(Mic {
+                    label: desc.to_string(),
+                    source: format!("audio={desc}"),
+                });
+            }
+        } else {
+            let label = if desc.is_empty() {
+                name.to_string()
+            } else {
+                format!("{desc} ({name})")
+            };
+            mics.push(Mic {
+                label,
+                source: name.to_string(),
+            });
+        }
+    }
+    mics
+}
+
+pub fn list_mics() -> Vec<Mic> {
+    run(&procs::scrcpy_exe(), &[s("--list-client-audio-sources")])
+        .map(|o| parse_mics(&o.text))
+        .unwrap_or_default()
+}
+
+/// Split extra arguments typed by the user ("--a --b='x y'")
+pub fn split_args(text: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    let mut has_token = false;
+    for c in text.chars() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => current.push(c),
+            None if c == '"' || c == '\'' => {
+                quote = Some(c);
+                has_token = true;
+            }
+            None if c.is_whitespace() => {
+                if has_token {
+                    args.push(std::mem::take(&mut current));
+                    has_token = false;
+                }
+            }
+            None => {
+                current.push(c);
+                has_token = true;
+            }
+        }
+    }
+    if has_token {
+        args.push(current);
+    }
+    args
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn devices() {
+        let out = "List of devices attached\nadb-R5CW-izP._adb-tls-connect._tcp\tdevice\nR5CW\tunauthorized\n\n";
+        assert_eq!(parse_devices(out), vec!["adb-R5CW-izP._adb-tls-connect._tcp"]);
+        let devs = vec![s("emulator-5554"), s("adb-R5CW-x._adb-tls-connect._tcp")];
+        assert_eq!(pick_device(&devs, "R5CW").unwrap(), "adb-R5CW-x._adb-tls-connect._tcp");
+        assert_eq!(pick_device(&devs, "").unwrap(), "emulator-5554");
+    }
+
+    #[test]
+    fn trust() {
+        let out = "Trust manager state:\n User \"Owner\" (id=0, flags=0x813) (current): trusted=0, trustManaged=0, \
+                   deviceLocked=1, isActiveUnlockRunning=0, strongAuthRequired=0x0\n User \"Secure Folder\" (id=150): deviceLocked=0\n";
+        assert_eq!(parse_trust_locked(out), Some(true));
+        assert_eq!(
+            parse_trust_locked(&out.replace("deviceLocked=1", "deviceLocked=0")),
+            Some(false)
+        );
+        assert_eq!(parse_trust_locked("nothing"), None);
+    }
+
+    #[test]
+    fn apps() {
+        let apps = parse_apps_tsv(
+            "com.whatsapp\tWhatsApp\t0\ncom.android.settings\tSettings\t1\n\tbad\n",
+            Path::new("/nonexistent"),
+        );
+        assert_eq!(apps.len(), 2);
+        assert_eq!(apps[0].name, "Settings");
+        assert!(apps[0].system);
+        assert_eq!(apps[1].package, "com.whatsapp");
+        assert_eq!(apps[1].icon, None);
+    }
+
+    #[test]
+    fn version() {
+        assert_eq!(
+            parse_scrcpy_version("scrcpy 5.0.1 <https://github.com/Genymobile/scrcpy>\n").as_deref(),
+            Some("5.0.1")
+        );
+        assert_eq!(parse_scrcpy_version("garbage"), None);
+    }
+
+    #[test]
+    fn mics() {
+        let out = "INFO: Audio input format: dshow (DirectShow capture)\nINFO: Available audio sources:\n\
+                   INFO:   @device_cm_{33D9A762-90C8-11D0-BD43-00A0C911CE86}\\wave_{1234} (Microphone Array (Realtek(R) Audio))\n\
+                   INFO:   default (Default ALSA device)\nINFO: How to use:\nINFO:   x (y)\n";
+        let mics = parse_mics(out);
+        assert_eq!(mics.len(), 2);
+        assert_eq!(mics[0].label, "Microphone Array (Realtek(R) Audio)");
+        assert_eq!(mics[0].source, "audio=Microphone Array (Realtek(R) Audio)");
+        assert_eq!(mics[1].source, "default");
+    }
+
+    #[test]
+    fn args() {
+        assert_eq!(
+            split_args("  --no-audio  --title='a b' \"c\" "),
+            vec!["--no-audio", "--title=a b", "c"]
+        );
+        assert_eq!(split_args(""), Vec::<String>::new());
+        assert_eq!(split_args("''"), vec![""]);
+    }
+}

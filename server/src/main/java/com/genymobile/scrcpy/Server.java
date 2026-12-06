@@ -9,6 +9,7 @@ import com.genymobile.scrcpy.audio.AudioRawRecorder;
 import com.genymobile.scrcpy.audio.AudioSource;
 import com.genymobile.scrcpy.control.ControlChannel;
 import com.genymobile.scrcpy.control.Controller;
+import com.genymobile.scrcpy.device.AppIconExporter;
 import com.genymobile.scrcpy.device.DesktopConnection;
 import com.genymobile.scrcpy.device.Device;
 import com.genymobile.scrcpy.device.Streamer;
@@ -249,6 +250,13 @@ public final class Server {
         Ln.initLogLevel(options.getLogLevel());
 
         Ln.i("Device: [" + Build.MANUFACTURER + "] " + Build.BRAND + " " + Build.MODEL + " (Android " + Build.VERSION.RELEASE + ")");
+
+        if (options.getExportAppIcons() != null) {
+            // Used by the Windows launcher to create Start menu shortcuts
+            Workarounds.apply();
+            AppIconExporter.export(options.getExportAppIcons());
+            return;
+        }
 
         if (options.getList()) {
             if (options.getCleanup()) {
