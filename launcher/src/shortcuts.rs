@@ -121,24 +121,65 @@ pub fn quote_arg(arg: &str) -> String {
 }
 
 #[cfg(windows)]
-fn create_shortcut(path: &Path, args: &str, icon: Option<&Path>, description: &str) -> Result<(), String> {
+fn create_shortcut(
+    path: &Path,
+    args: &str,
+    icon: Option<&Path>,
+    description: &str,
+    app_id: Option<&str>,
+) -> Result<(), String> {
+    use windows::core::{Interface, HSTRING};
+    use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
+    use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, IPersistFile, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+    };
+    use windows::Win32::System::Variant::VT_LPWSTR;
+    use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
+    use windows::Win32::UI::Shell::{IShellLinkW, SHStrDupW, ShellLink};
+
     let target = launcher_exe();
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    let mut lnk = mslnk::ShellLink::new(&target).map_err(|e| format!("{e:?}"))?;
-    lnk.set_arguments(Some(args.to_string()));
-    lnk.set_name(Some(description.to_string()));
-    if let Some(dir) = target.parent() {
-        lnk.set_working_dir(Some(dir.to_string_lossy().into_owned()));
+    let err = |e: windows::core::Error| format!("Could not create the shortcut: {}", e.message());
+    unsafe {
+        // Already initialized on the UI thread (harmless then)
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).map_err(err)?;
+        link.SetPath(&HSTRING::from(target.as_os_str())).map_err(err)?;
+        link.SetArguments(&HSTRING::from(args)).map_err(err)?;
+        link.SetDescription(&HSTRING::from(description)).map_err(err)?;
+        if let Some(dir) = target.parent() {
+            link.SetWorkingDirectory(&HSTRING::from(dir.as_os_str())).map_err(err)?;
+        }
+        let icon = icon.map(Path::to_path_buf).unwrap_or_else(|| target.clone());
+        link.SetIconLocation(&HSTRING::from(icon.as_os_str()), 0).map_err(err)?;
+        if let Some(id) = app_id {
+            // Windows groups the window having the same AppUserModelID with
+            // this shortcut (taskbar icon, name, pinning)
+            let store: IPropertyStore = link.cast().map_err(err)?;
+            let mut value = PROPVARIANT::default();
+            let raw = &mut *value.Anonymous.Anonymous;
+            raw.vt = VT_LPWSTR;
+            raw.Anonymous.pwszVal = SHStrDupW(&HSTRING::from(id)).map_err(err)?;
+            store.SetValue(&PKEY_AppUserModel_ID, &value).map_err(err)?;
+            store.Commit().map_err(err)?;
+        }
+        let file: IPersistFile = link.cast().map_err(err)?;
+        file.Save(&HSTRING::from(path.as_os_str()), true).map_err(err)?;
     }
-    let icon = icon.map(Path::to_path_buf).unwrap_or(target);
-    lnk.set_icon_location(Some(icon.to_string_lossy().into_owned()));
-    lnk.create_lnk(path).map_err(|e| format!("{e:?}"))
+    Ok(())
 }
 
 #[cfg(not(windows))]
-fn create_shortcut(path: &Path, args: &str, _icon: Option<&Path>, _description: &str) -> Result<(), String> {
+fn create_shortcut(
+    path: &Path,
+    args: &str,
+    _icon: Option<&Path>,
+    _description: &str,
+    _app_id: Option<&str>,
+) -> Result<(), String> {
     // Development only: write what the shortcut would run
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -149,11 +190,17 @@ fn create_shortcut(path: &Path, args: &str, _icon: Option<&Path>, _description: 
 pub fn add_app(config: &Config, app: &App) -> Result<(), String> {
     let args = format!("--open-app {} --name {}", quote_arg(&app.package), quote_arg(&app.name));
     let description = format!("Open {} from {}", app.name, config.phone_name);
+    let app_id = crate::flows::Target::App {
+        package: app.package.clone(),
+        name: app.name.clone(),
+    }
+    .app_user_model_id();
     create_shortcut(
         &app_shortcut_path(config, &app.name),
         &args,
         icon_for(app).as_deref(),
         &description,
+        Some(&app_id),
     )
 }
 
@@ -162,7 +209,7 @@ pub fn add_call_audio(config: &Config) -> Result<(), String> {
         "Use the computer speakers and microphone for calls on {}",
         config.phone_name
     );
-    create_shortcut(&call_shortcut_path(config), "--call-audio", None, &description)
+    create_shortcut(&call_shortcut_path(config), "--call-audio", None, &description, None)
 }
 
 pub fn add_launcher(config: &Config) -> Result<(), String> {
@@ -171,6 +218,7 @@ pub fn add_launcher(config: &Config) -> Result<(), String> {
         "",
         None,
         &format!("Open apps from {}", config.phone_name),
+        None,
     )
 }
 

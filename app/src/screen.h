@@ -133,6 +133,8 @@ struct sc_screen_params {
 
     const char *window_title;
     const char *save_window_geometry; // may be NULL
+    const char *window_icon; // may be NULL
+    const char *window_app_id; // may be NULL
     bool always_on_top;
 
     int16_t window_x; // accepts SC_WINDOW_POSITION_UNDEFINED

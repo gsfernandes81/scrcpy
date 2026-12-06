@@ -15,6 +15,10 @@ internet:
 - **Remembered windows**: each app window (and the phone screen) reopens where
   and at the size it was last closed. scrcpy writes its window geometry when
   it closes (the `--save-window-geometry=<file>` option added by this fork).
+- **App icons on windows**: app windows use the app icon (title bar, Alt+Tab)
+  and get their own taskbar button, grouped with the app's Start menu shortcut
+  if there is one (so pinning it to the taskbar works). This uses the
+  `--window-icon=<png>` and `--window-app-id=<id>` options added by this fork.
 - **Unlocking**: if the phone is locked when an app is opened, the launcher
   unlocks it by typing its PIN/password into the lock screen (over adb), then
   opens the app and locks the phone again: the app window keeps working while

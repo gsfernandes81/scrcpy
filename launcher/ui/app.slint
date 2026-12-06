@@ -497,7 +497,7 @@ export component MainWindow inherits Window {
 // app window, then replaced by the scrcpy window. Also asks for the phone PIN.
 export component SplashWindow inherits Window {
     title: app-name + " (" + phone-name + ")";
-    icon: @image-url("../../app/data/scrcpy.png");
+    icon: has-icon ? app-icon : @image-url("../../app/data/scrcpy.png");
     background: Palette.background;
     in property <string> phone-name: "Phone";
     in property <string> app-name;

@@ -842,6 +842,8 @@ aoa_complete:
             .shortcut_mods = options->shortcut_mods,
             .window_title = window_title,
             .save_window_geometry = options->save_window_geometry,
+            .window_icon = options->window_icon,
+            .window_app_id = options->window_app_id,
             .always_on_top = options->always_on_top,
             .window_x = options->window_x,
             .window_y = options->window_y,

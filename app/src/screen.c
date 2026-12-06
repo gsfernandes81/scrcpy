@@ -10,6 +10,9 @@
 #include "options.h"
 #include "util/log.h"
 #include "util/sdl.h"
+#ifdef _WIN32
+# include "sys/win/taskbar.h"
+#endif
 
 #define DISPLAY_MARGINS 96
 
@@ -615,6 +618,19 @@ sc_screen_init(struct sc_screen *screen,
         goto error_destroy_fps_counter;
     }
 
+#ifdef _WIN32
+    if (params->window_app_id) {
+        // Must be set before the window is shown
+        void *hwnd = SDL_GetPointerProperty(SDL_GetWindowProperties(
+                                                screen->window),
+                                            SDL_PROP_WINDOW_WIN32_HWND_POINTER,
+                                            NULL);
+        if (hwnd) {
+            sc_win_set_window_app_id(hwnd, params->window_app_id);
+        }
+    }
+#endif
+
     screen->renderer = SDL_CreateRenderer(screen->window, NULL);
     if (!screen->renderer) {
         LOGE("Could not create renderer: %s", SDL_GetError());
@@ -660,7 +676,16 @@ sc_screen_init(struct sc_screen *screen,
 
     screen->icon_tex = NULL;
     screen->is_icon_active = false;
-    SDL_Surface *icon = sc_icon_load(SC_ICON_FILENAME_SCRCPY);
+    SDL_Surface *icon = NULL;
+    if (params->window_icon) {
+        icon = sc_icon_load_from_full_path(params->window_icon);
+        if (!icon) {
+            LOGW("Could not load the window icon: %s", params->window_icon);
+        }
+    }
+    if (!icon) {
+        icon = sc_icon_load(SC_ICON_FILENAME_SCRCPY);
+    }
     if (icon) {
         if (!SDL_SetWindowIcon(screen->window, icon)) {
             LOGW("Could not set window icon: %s", SDL_GetError());

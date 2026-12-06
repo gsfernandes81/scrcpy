@@ -28,6 +28,8 @@ enum {
     OPT_PREFER_TEXT,
     OPT_WINDOW_X,
     OPT_SAVE_WINDOW_GEOMETRY,
+    OPT_WINDOW_ICON,
+    OPT_WINDOW_APP_ID,
     OPT_WINDOW_Y,
     OPT_WINDOW_WIDTH,
     OPT_WINDOW_HEIGHT,
@@ -1062,6 +1064,20 @@ static const struct sc_option options[] = {
         .longopt = "window-title",
         .argdesc = "text",
         .text = "Set a custom window title.",
+    },
+    {
+        .longopt_id = OPT_WINDOW_ICON,
+        .longopt = "window-icon",
+        .argdesc = "file.png",
+        .text = "Set a custom window icon (PNG).",
+    },
+    {
+        .longopt_id = OPT_WINDOW_APP_ID,
+        .longopt = "window-app-id",
+        .argdesc = "id",
+        .text = "Set the AppUserModelID of the window (Windows only), so that "
+                "it gets its own taskbar button, or is grouped with a Start "
+                "menu shortcut having the same AppUserModelID.",
     },
     {
         .longopt_id = OPT_WINDOW_X,
@@ -2718,6 +2734,12 @@ parse_args_with_getopt(struct scrcpy_cli_args *args, int argc, char *argv[],
                 break;
             case OPT_WINDOW_TITLE:
                 opts->window_title = optarg;
+                break;
+            case OPT_WINDOW_ICON:
+                opts->window_icon = optarg;
+                break;
+            case OPT_WINDOW_APP_ID:
+                opts->window_app_id = optarg;
                 break;
             case OPT_SAVE_WINDOW_GEOMETRY:
                 opts->save_window_geometry = optarg;
