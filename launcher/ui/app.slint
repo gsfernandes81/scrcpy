@@ -159,6 +159,8 @@ export component MainWindow inherits Window {
     in-out property <string> set-app-args;
     in-out property <string> set-call-args;
     in-out property <bool> set-relock: true;
+    in-out property <bool> set-open-locked: true;
+    in-out property <bool> set-hello-locked: true;
     in property <bool> installed;
     in property <string> install-location;
     in property <bool> launcher-shortcut-exists;
@@ -379,6 +381,9 @@ export component MainWindow inherits Window {
                             SectionTitle { text: "Phone"; }
                             Text { text: "Name (Start menu folder and window titles)"; }
                             LineEdit { text <=> set-phone-name; }
+                            CheckBox { text: "Open apps without unlocking the phone (experimental)"; checked <=> set-open-locked; }
+                            Hint { text: "Only the app window is woken up: the phone stays locked. Otherwise the phone is unlocked with its PIN to open an app."; }
+                            if set-open-locked: CheckBox { text: "Ask for Windows Hello before opening an app while the phone is locked"; checked <=> set-hello-locked; }
                             CheckBox { text: "Lock the phone again after unlocking it to open an app"; checked <=> set-relock; }
                         }
                     }

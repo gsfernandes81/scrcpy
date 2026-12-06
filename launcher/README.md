@@ -19,8 +19,14 @@ internet:
   and get their own taskbar button, grouped with the app's Start menu shortcut
   if there is one (so pinning it to the taskbar works). This uses the
   `--window-icon=<png>` and `--window-app-id=<id>` options added by this fork.
-- **Unlocking**: if the phone is locked when an app is opened, the launcher
-  unlocks it by typing its PIN/password into the lock screen (over adb), then
+- **Locked phone**: by default (Settings, experimental), apps are opened
+  without unlocking the phone: Windows Hello is asked (can be turned off), the
+  app opens in its own display, and only that display is woken up (an app
+  display created while the phone is asleep gets no input until then); the
+  main screen is put back to sleep right away, so the phone stays locked.
+  App displays are kept awake while their window is open (`--keep-active`).
+- **Unlocking** (phone screen, or apps with the setting above off): if the
+  phone is locked, the launcher unlocks it by typing its PIN/password into the lock screen (over adb), then
   opens the app and locks the phone again: the app window keeps working while
   the phone itself still asks for the PIN. The PIN is asked in the launcher,
   and can be saved in the Windows Credential Manager (encrypted with the

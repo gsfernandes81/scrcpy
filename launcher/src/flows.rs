@@ -44,22 +44,16 @@ fn not_on_lock_screen(focus: &str) -> String {
     )
 }
 
-/// If the phone is locked, unlock it with the saved PIN (after Windows Hello
-/// if enabled) or a PIN typed in the launcher. Returns true if the phone was
-/// unlocked here.
-fn unlock_if_needed(
+/// Unlock the (locked) phone with the saved PIN (after Windows Hello if
+/// enabled) or a PIN typed in the launcher
+fn unlock(
     serial: &str,
     config: &Config,
     unlocker: &Unlocker,
     progress: &dyn Fn(&str),
     cancel: &AtomicBool,
     timing: &mut Timing,
-) -> Result<bool, String> {
-    if !phone::is_locked(serial) {
-        timing.step("lock check");
-        return Ok(false);
-    }
-    timing.step("lock check");
+) -> Result<(), String> {
     // Wake the phone and bring up the PIN entry while Windows Hello or the
     // PIN prompt is shown
     {
@@ -97,7 +91,7 @@ fn unlock_if_needed(
             let result = phone::enter_pin(serial, pin);
             timing.step("phone unlock");
             match result {
-                phone::PinResult::Unlocked => return Ok(true),
+                phone::PinResult::Unlocked => return Ok(()),
                 phone::PinResult::NotOnLockScreen(focus) => return Err(not_on_lock_screen(&focus)),
                 phone::PinResult::Rejected => {
                     // Not tried again automatically (each try counts as a
@@ -145,7 +139,7 @@ fn unlock_if_needed(
                     // Another PIN works: the saved one is out of date
                     secret::forget_pin(&config.device_id);
                 }
-                return Ok(true);
+                return Ok(());
             }
             phone::PinResult::NotOnLockScreen(focus) => return Err(not_on_lock_screen(&focus)),
             phone::PinResult::Rejected => {
@@ -357,7 +351,36 @@ fn launch_connected(
     timing: &mut Timing,
     unlocked_here: &mut bool,
 ) -> Result<(), String> {
-    *unlocked_here = unlock_if_needed(serial, config, unlocker, progress, cancel, timing)?;
+    let locked = phone::is_locked(serial);
+    timing.step("lock check");
+    // Apps can be opened without unlocking the phone: only their display is
+    // woken up once opened
+    let open_locked = locked && config.open_locked_without_unlocking && matches!(target, Target::App { .. });
+    if open_locked {
+        if config.hello_for_locked_apps {
+            progress("Confirm with Windows Hello...");
+            let name = match target {
+                Target::App { name, .. } => name.as_str(),
+                Target::PhoneScreen => "the phone screen",
+            };
+            let message = format!("Open {name} from {}", config.phone_name);
+            let result = secret::verify_user(unlocker.hwnd, &message);
+            timing.step("windows hello");
+            match result {
+                Ok(true) => {}
+                Ok(false) => return Err("Windows Hello did not confirm.".into()),
+                Err(e) => {
+                    return Err(format!(
+                        "{e}. To open apps without it, turn off \"Ask for Windows Hello before opening an app \
+                         while the phone is locked\" in Settings."
+                    ))
+                }
+            }
+        }
+    } else if locked {
+        unlock(serial, config, unlocker, progress, cancel, timing)?;
+        *unlocked_here = true;
+    }
     if cancel.load(Ordering::Relaxed) {
         return Err(CANCELLED.into());
     }
@@ -376,6 +399,10 @@ fn launch_connected(
                 "--no-vd-system-decorations".into(),
                 format!("--start-app={package}"),
             ]);
+            if open_locked {
+                // Keep the app display awake (it has its own screen timeout)
+                args.push("--keep-active".into());
+            }
         }
         Target::PhoneScreen => {
             progress("Starting...");
@@ -420,6 +447,26 @@ fn launch_connected(
     }
     timing.step("scrcpy window");
     on_window(scrcpy.child.id());
+
+    if open_locked {
+        // The display was created while the phone was asleep: it does not get
+        // input until it is woken up
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let id = loop {
+            let log = std::fs::read_to_string(&scrcpy.log).unwrap_or_default();
+            match phone::parse_new_display_id(&log) {
+                Some(id) => break Some(id),
+                None if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+                None => break None,
+            }
+        };
+        if let Some(id) = id {
+            phone::wake_display_only(serial, id);
+            timing.step("wake app display");
+        } else {
+            timing.step("app display id not found");
+        }
+    }
     Ok(())
 }
 
