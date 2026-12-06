@@ -128,7 +128,8 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt update
-          sudo apt install -y gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64
+          sudo apt install -y gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64 \
+             libfontconfig-dev pkg-config
           rustup target add x86_64-pc-windows-gnu
 
       - name: Test
