@@ -271,6 +271,7 @@ fn has_visible_window(pid: u32) -> bool {
 
 #[cfg(not(windows))]
 fn has_visible_window(_pid: u32) -> bool {
-    // Unknown: wait_window() waits for the timeout (development only)
-    false
+    // Unknown (development only): wait_window() waits for the timeout, unless
+    // testing with a fake scrcpy
+    std::env::var_os("SCRCPY_LAUNCHER_FAKE_WINDOW").is_some()
 }

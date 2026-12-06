@@ -30,27 +30,55 @@ pub struct Unlocker<'a> {
     pub hwnd: Option<isize>,
 }
 
+fn not_on_lock_screen(focus: &str) -> String {
+    let what = if focus.contains("camera") {
+        "The camera".to_string()
+    } else if focus.is_empty() {
+        "Something".to_string()
+    } else {
+        format!("Something ({focus})")
+    };
+    format!(
+        "{what} is open over the phone lock screen, so the PIN was not typed. \
+         Close it on the phone and try again."
+    )
+}
+
 /// If the phone is locked, unlock it with the saved PIN (after Windows Hello
 /// if enabled) or a PIN typed in the launcher. Returns true if the phone was
 /// unlocked here.
-pub fn unlock_if_needed(
+fn unlock_if_needed(
     serial: &str,
     config: &Config,
     unlocker: &Unlocker,
     progress: &dyn Fn(&str),
     cancel: &AtomicBool,
+    timing: &mut Timing,
 ) -> Result<bool, String> {
     if !phone::is_locked(serial) {
+        timing.step("lock check");
         return Ok(false);
     }
+    timing.step("lock check");
+    // Wake the phone and bring up the PIN entry while Windows Hello or the
+    // PIN prompt is shown
+    {
+        let serial = serial.to_string();
+        std::thread::spawn(move || phone::show_unlock_prompt(&serial));
+    }
+
     let mut error = None;
     let mut attempts = 0;
+    let saved = secret::load_pin(&config.device_id);
+    let mut saved_rejected = false;
 
-    if let Some(pin) = secret::load_pin(&config.device_id) {
+    if let Some(pin) = &saved {
         let allowed = if config.hello_for_saved_pin {
             progress("Confirm with Windows Hello...");
             let message = format!("Unlock {} with its saved PIN", config.phone_name);
-            match secret::verify_user(unlocker.hwnd, &message) {
+            let result = secret::verify_user(unlocker.hwnd, &message);
+            timing.step("windows hello");
+            match result {
                 Ok(true) => true,
                 Ok(false) => {
                     error = Some("Windows Hello did not confirm. Enter the phone PIN instead.".to_string());
@@ -66,14 +94,21 @@ pub fn unlock_if_needed(
         };
         if allowed {
             progress("Unlocking the phone...");
-            attempts += 1;
-            if phone::enter_pin(serial, &pin) {
-                return Ok(true);
+            let result = phone::enter_pin(serial, pin);
+            timing.step("phone unlock");
+            match result {
+                phone::PinResult::Unlocked => return Ok(true),
+                phone::PinResult::NotOnLockScreen(focus) => return Err(not_on_lock_screen(&focus)),
+                phone::PinResult::Rejected => {
+                    // Not tried again automatically (each try counts as a
+                    // failed attempt on the phone), but kept: it may have
+                    // failed for another reason
+                    attempts += 1;
+                    saved_rejected = true;
+                    error =
+                        Some("The saved PIN did not unlock the phone. If it was changed, enter the new one.".into());
+                }
             }
-            // Never try a wrong saved PIN again (each try counts as a failed
-            // attempt on the phone)
-            secret::forget_pin(&config.device_id);
-            error = Some("The saved PIN did not unlock the phone (was it changed?), it was forgotten.".to_string());
         }
     }
 
@@ -88,7 +123,9 @@ pub fn unlock_if_needed(
             ));
         }
         progress("Waiting for the phone PIN...");
-        let Some(answer) = (unlocker.ask_pin)(error.take()) else {
+        let answer = (unlocker.ask_pin)(error.take());
+        timing.step("pin typed");
+        let Some(answer) = answer else {
             return Err(CANCELLED.into());
         };
         if answer.pin.is_empty() {
@@ -96,18 +133,28 @@ pub fn unlock_if_needed(
             continue;
         }
         progress("Unlocking the phone...");
-        attempts += 1;
-        if phone::enter_pin(serial, &answer.pin) {
-            if answer.remember {
-                if let Err(e) = secret::save_pin(&config.device_id, &answer.pin) {
-                    progress(&e);
+        let result = phone::enter_pin(serial, &answer.pin);
+        timing.step("phone unlock");
+        match result {
+            phone::PinResult::Unlocked => {
+                if answer.remember {
+                    if let Err(e) = secret::save_pin(&config.device_id, &answer.pin) {
+                        progress(&e);
+                    }
+                } else if saved_rejected && saved.as_deref() != Some(answer.pin.as_str()) {
+                    // Another PIN works: the saved one is out of date
+                    secret::forget_pin(&config.device_id);
                 }
+                return Ok(true);
             }
-            return Ok(true);
+            phone::PinResult::NotOnLockScreen(focus) => return Err(not_on_lock_screen(&focus)),
+            phone::PinResult::Rejected => {
+                attempts += 1;
+                error = Some(format!(
+                    "That did not unlock the phone (attempt {attempts} of {MAX_ATTEMPTS})."
+                ));
+            }
         }
-        error = Some(format!(
-            "That did not unlock the phone (attempt {attempts} of {MAX_ATTEMPTS})."
-        ));
     }
 }
 
@@ -236,11 +283,81 @@ pub fn launch(
     cancel: &AtomicBool,
 ) -> Result<(), String> {
     let mut timing = Timing::new();
+    // One launch at a time: they would unlock and lock the phone under each
+    // other's feet
+    let (_turn, waited) = LaunchTurn::wait(progress, cancel)?;
+    if waited {
+        timing.step("wait for other launch");
+    }
+    // A previous launch left the relock to this one
+    let relock_owed = take_relock_pending();
     progress("Connecting to the phone...");
-    let serial = phone::connect(config)?;
+    let serial = match phone::connect(config) {
+        Ok(serial) => serial,
+        Err(e) => {
+            if relock_owed {
+                mark_relock_pending();
+            }
+            return Err(e);
+        }
+    };
     timing.step("connect");
-    let unlocked_here = unlock_if_needed(&serial, config, unlocker, progress, cancel)?;
-    timing.step(if unlocked_here { "unlock" } else { "lock check" });
+
+    let mut unlocked_here = false;
+    let result = launch_connected(
+        config,
+        target,
+        geometry,
+        &serial,
+        unlocker,
+        on_window,
+        progress,
+        cancel,
+        &mut timing,
+        &mut unlocked_here,
+    );
+
+    let log_name = target.log_name();
+    match &result {
+        Ok(()) => timing.write(&log_name),
+        Err(e) if !e.is_empty() => timing.write(&format!("{log_name} (failed)")),
+        Err(_) => {}
+    }
+
+    // Lock the phone again (apps keep working on their virtual display)
+    if config.relock_after_unlock && matches!(target, Target::App { .. }) && (unlocked_here || relock_owed) {
+        if others_waiting() {
+            mark_relock_pending();
+        } else {
+            if result.is_ok() {
+                // Let the app start while the phone is unlocked
+                std::thread::sleep(Duration::from_millis(1500));
+            }
+            if others_waiting() {
+                mark_relock_pending();
+            } else {
+                phone::lock(&serial);
+            }
+        }
+    }
+    // Leave scrcpy running on its own
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn launch_connected(
+    config: &Config,
+    target: &Target,
+    geometry: Geometry,
+    serial: &str,
+    unlocker: &Unlocker,
+    on_window: &dyn Fn(u32),
+    progress: &dyn Fn(&str),
+    cancel: &AtomicBool,
+    timing: &mut Timing,
+    unlocked_here: &mut bool,
+) -> Result<(), String> {
+    *unlocked_here = unlock_if_needed(serial, config, unlocker, progress, cancel, timing)?;
     if cancel.load(Ordering::Relaxed) {
         return Err(CANCELLED.into());
     }
@@ -285,8 +402,7 @@ pub fn launch(
     }
     args.extend(split_args(&config.app_args));
 
-    let log_name = target.log_name();
-    let mut scrcpy = Scrcpy::spawn(&log_name, &args).map_err(|e| format!("Cannot start scrcpy: {e}"))?;
+    let mut scrcpy = Scrcpy::spawn(&target.log_name(), &args).map_err(|e| format!("Cannot start scrcpy: {e}"))?;
     loop {
         if cancel.load(Ordering::Relaxed) {
             let _ = scrcpy.child.kill();
@@ -304,14 +420,91 @@ pub fn launch(
     }
     timing.step("scrcpy window");
     on_window(scrcpy.child.id());
-
-    if unlocked_here && config.relock_after_unlock && matches!(target, Target::App { .. }) {
-        std::thread::sleep(Duration::from_millis(1500));
-        phone::lock(&serial);
-    }
-    timing.write(&log_name);
-    // Leave scrcpy running on its own
     Ok(())
+}
+
+/// Held while a launch is in progress (a file lock, so across processes:
+/// each app is opened by its own launcher process)
+struct LaunchTurn {
+    _file: std::fs::File,
+}
+
+fn queue_dir() -> std::path::PathBuf {
+    crate::config::data_dir().join("launch-queue")
+}
+
+fn relock_pending_path() -> std::path::PathBuf {
+    crate::config::data_dir().join("relock-pending")
+}
+
+/// Whether a file was modified recently (older ones are left over by killed
+/// processes)
+fn is_recent(path: &std::path::Path) -> bool {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .map(|age| age < Duration::from_secs(120))
+        .unwrap_or(false)
+}
+
+impl LaunchTurn {
+    /// Wait for the other launches to finish. Returns whether it waited.
+    fn wait(progress: &dyn Fn(&str), cancel: &AtomicBool) -> Result<(Self, bool), String> {
+        let dir = crate::config::data_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join("launch.lock"))
+            .map_err(|e| format!("Cannot create the launch lock: {e}"))?;
+        let busy = |r: Result<(), std::fs::TryLockError>| match r {
+            Ok(()) => Ok(false),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(true),
+            Err(std::fs::TryLockError::Error(e)) => Err(format!("Cannot lock the launch lock: {e}")),
+        };
+        if !busy(file.try_lock())? {
+            return Ok((Self { _file: file }, false));
+        }
+
+        progress("Waiting for the other app to open...");
+        let _ = std::fs::create_dir_all(queue_dir());
+        let marker = queue_dir().join(std::process::id().to_string());
+        let _ = std::fs::write(&marker, b"");
+        let result = loop {
+            if cancel.load(Ordering::Relaxed) {
+                break Err(CANCELLED.to_string());
+            }
+            match busy(file.try_lock()) {
+                Ok(true) => std::thread::sleep(Duration::from_millis(100)),
+                Ok(false) => break Ok(()),
+                Err(e) => break Err(e),
+            }
+        };
+        let _ = std::fs::remove_file(&marker);
+        result.map(|()| (Self { _file: file }, true))
+    }
+}
+
+/// Whether other launches are waiting for their turn
+fn others_waiting() -> bool {
+    std::fs::read_dir(queue_dir())
+        .map(|entries| entries.flatten().any(|e| is_recent(&e.path())))
+        .unwrap_or(false)
+}
+
+/// Leave the relock to the next launch (so that the phone is not locked and
+/// unlocked again between apps opened together)
+fn mark_relock_pending() {
+    let _ = std::fs::write(relock_pending_path(), b"");
+}
+
+fn take_relock_pending() -> bool {
+    let path = relock_pending_path();
+    let pending = is_recent(&path);
+    let _ = std::fs::remove_file(&path);
+    pending
 }
 
 /// Call audio: phone audio (including calls) played on the computer, and the
