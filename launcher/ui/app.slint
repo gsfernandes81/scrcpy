@@ -7,6 +7,97 @@ export struct AppRow {
     has-icon: bool,
     initial: string,
     in-start: bool,
+    // Feedback on the row's buttons: 0 idle, 1 busy, 2 done
+    open-state: int,
+    start-state: int,
+    // Error about this app (shown under the row)
+    error: string,
+}
+
+// Feedback about an action, shown where it was started.
+// state: 0 none, 1 in progress, 2 done, 3 error
+export struct Fb {
+    state: int,
+    text: string,
+}
+
+global Theme {
+    out property <color> ok: Palette.color-scheme == ColorScheme.dark ? #3fb950 : #1a7f37;
+    out property <color> error: Palette.color-scheme == ColorScheme.dark ? #ff7b72 : #cf222e;
+}
+
+// A button that shows its own progress ("Opening..." with a spinner) and a
+// short confirmation ("Saved" with a check mark). It is as wide as its
+// widest label, so it does not jump.
+component ActionButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary;
+    in property <bool> enabled: true;
+    // 0 idle, 1 busy, 2 done
+    in property <int> state;
+    in property <string> busy-text: "Working...";
+    in property <string> done-text: "Done";
+    callback clicked();
+    min-width: max(btn.min-width, busy-measure.preferred-width + 44px, done-measure.preferred-width + 44px);
+    preferred-width: self.min-width;
+    min-height: btn.min-height;
+    preferred-height: btn.preferred-height;
+    busy-measure := Text { visible: false; text: root.busy-text; }
+    done-measure := Text { visible: false; text: root.done-text; }
+    btn := Button {
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        primary: root.primary;
+        enabled: root.enabled;
+        opacity: root.state == 0 ? 1 : 0;
+        clicked => { root.clicked(); }
+    }
+    if root.state != 0: Rectangle {
+        border-radius: 4px;
+        border-width: 1px;
+        border-color: root.state == 2 ? Theme.ok : Palette.border;
+        background: root.state == 2 ? Theme.ok.transparentize(0.88) : Palette.control-background;
+        HorizontalLayout {
+            alignment: center;
+            spacing: 6px;
+            if root.state == 1: Spinner {
+                indeterminate: true;
+                width: 14px;
+                height: 14px;
+                y: (parent.height - self.height) / 2;
+            }
+            if root.state == 2: Image {
+                source: @image-url("icons/check.svg");
+                colorize: Theme.ok;
+                width: 14px;
+                height: 14px;
+                y: (parent.height - self.height) / 2;
+            }
+            Text {
+                text: root.state == 1 ? root.busy-text : root.done-text;
+                vertical-alignment: center;
+                color: Palette.control-foreground.transparentize(root.state == 1 ? 0.35 : 0);
+            }
+        }
+        // Done: clicking does the action again; busy: ignored
+        TouchArea {
+            clicked => {
+                if root.state == 2 && root.enabled {
+                    root.clicked();
+                }
+            }
+        }
+    }
+}
+
+// Progress text (grey) or an error (red) for an action, under its control
+component StatusLine inherits Text {
+    in property <Fb> fb;
+    text: fb.text;
+    font-size: 12px;
+    wrap: word-wrap;
+    color: fb.state == 3 ? Theme.error : Palette.foreground.transparentize(0.35);
 }
 
 component Card inherits Rectangle {
@@ -62,13 +153,17 @@ component AppItem inherits Rectangle {
     in property <AppRow> app;
     callback open();
     callback toggle-start();
-    height: 60px;
+    height: app.error == "" ? 60px : 84px;
     border-radius: 6px;
-    background: touch.has-hover ? Palette.foreground.transparentize(0.95) : transparent;
+    background: app.error != "" ? Theme.error.transparentize(0.93)
+        : touch.has-hover ? Palette.foreground.transparentize(0.95) : transparent;
     touch := TouchArea {
         double-clicked => { root.open(); }
     }
+    VerticalLayout {
+    padding-bottom: app.error == "" ? 0 : 8px;
     HorizontalLayout {
+        height: 60px;
         padding-left: 10px;
         padding-right: 10px;
         spacing: 14px;
@@ -104,20 +199,32 @@ component AppItem inherits Rectangle {
         }
         VerticalLayout {
             alignment: center;
-            Button {
+            ActionButton {
                 text: app.in-start ? "In Start menu" : "Add to Start";
-                checkable: false;
+                state: app.start-state;
+                done-text: app.in-start ? "Added to Start" : "Removed";
                 clicked => { root.toggle-start(); }
             }
         }
         VerticalLayout {
             alignment: center;
-            Button {
+            ActionButton {
                 text: "Open";
                 primary: true;
+                state: app.open-state;
+                busy-text: "Opening...";
                 clicked => { root.open(); }
             }
         }
+    }
+    if app.error != "": Text {
+        text: app.error;
+        color: Theme.error;
+        font-size: 12px;
+        overflow: elide;
+        x: 64px;
+        width: parent.width - 74px;
+    }
     }
 }
 
@@ -136,8 +243,16 @@ export component MainWindow inherits Window {
     in property <bool> connected;
     in property <bool> busy;
     in property <bool> app-display-setup;
-    in property <string> message;
-    in property <bool> message-is-error;
+    // Feedback about actions, shown next to their controls
+    in property <Fb> fb-phone;
+    in property <Fb> fb-phone-screen;
+    in property <Fb> fb-apps;
+    in property <Fb> fb-call;
+    in property <Fb> fb-mics;
+    in property <Fb> fb-call-shortcut;
+    in property <Fb> fb-save;
+    in property <Fb> fb-setup;
+    in property <Fb> fb-install;
     in-out property <int> page: 0;
 
     // Apps
@@ -217,14 +332,20 @@ export component MainWindow inherits Window {
                 NavItem { label: "Call audio"; icon: @image-url("icons/phone.svg"); selected: page == 1; clicked => { page = 1; } }
                 NavItem { label: "Settings"; icon: @image-url("icons/settings.svg"); selected: page == 2; clicked => { page = 2; } }
                 Rectangle { vertical-stretch: 1; }
-                Button {
+                ActionButton {
                     text: "Phone screen";
+                    state: fb-phone-screen.state == 1 ? 1 : 0;
+                    busy-text: "Opening...";
                     clicked => { mirror-phone(); }
                 }
-                Button {
+                if fb-phone-screen.state == 3: StatusLine { fb: fb-phone-screen; }
+                ActionButton {
                     text: "Reconnect";
+                    state: fb-phone.state == 1 ? 1 : 0;
+                    busy-text: "Connecting...";
                     clicked => { refresh-phone(); }
                 }
+                if fb-phone.state == 3: StatusLine { fb: fb-phone; }
             }
         }
 
@@ -242,11 +363,14 @@ export component MainWindow inherits Window {
                     spacing: 10px;
                     Text { text: "Apps"; font-size: 24px; font-weight: 600; vertical-alignment: center; }
                     Rectangle { horizontal-stretch: 1; }
-                    Button {
+                    ActionButton {
                         text: app-total == 0 ? "Load apps from phone" : "Refresh list";
+                        state: fb-apps.state == 1 ? 1 : 0;
+                        busy-text: "Loading apps...";
                         clicked => { load-apps(); }
                     }
                 }
+                if fb-apps.state == 1 || fb-apps.state == 3: StatusLine { fb: fb-apps; }
                 HorizontalLayout {
                     spacing: 12px;
                     LineEdit {
@@ -303,14 +427,17 @@ export component MainWindow inherits Window {
                             alignment: center;
                             horizontal-stretch: 1;
                             SectionTitle { text: call-running ? "Call audio is on" : "Call audio is off"; }
-                            Hint { text: call-status; }
+                            if fb-call.state != 1 && fb-call.state != 3: Hint { text: call-status; }
+                            if fb-call.state == 1 || fb-call.state == 3: StatusLine { fb: fb-call; }
                         }
                         VerticalLayout {
                             alignment: center;
-                            Button {
+                            ActionButton {
                                 text: call-running ? "Stop" : "Start";
                                 primary: !call-running;
                                 enabled: !busy || call-running;
+                                state: fb-call.state == 1 ? 1 : 0;
+                                busy-text: call-running ? "Stopping..." : "Starting...";
                                 clicked => { toggle-call(); }
                             }
                         }
@@ -330,12 +457,15 @@ export component MainWindow inherits Window {
                                 enabled: !call-running;
                                 selected => { mic-changed(); }
                             }
-                            Button {
+                            ActionButton {
                                 text: "Refresh";
                                 enabled: !call-running;
+                                state: fb-mics.state == 1 ? 1 : 0;
+                                busy-text: "Refreshing...";
                                 clicked => { refresh-mics(); }
                             }
                         }
+                        if fb-mics.state == 3: StatusLine { fb: fb-mics; }
                         HorizontalLayout {
                             spacing: 12px;
                             VerticalLayout {
@@ -353,10 +483,14 @@ export component MainWindow inherits Window {
                 }
                 HorizontalLayout {
                     alignment: start;
-                    Button {
+                    spacing: 10px;
+                    ActionButton {
                         text: call-shortcut-exists ? "Remove from Start menu" : "Add to Start menu";
+                        state: fb-call-shortcut.state == 2 ? 2 : 0;
+                        done-text: call-shortcut-exists ? "Added to Start menu" : "Removed from Start menu";
                         clicked => { toggle-call-shortcut(); }
                     }
+                    if fb-call-shortcut.state == 3: StatusLine { fb: fb-call-shortcut; vertical-alignment: center; }
                 }
             }
 
@@ -397,7 +531,15 @@ export component MainWindow inherits Window {
                     }
                     HorizontalLayout {
                         alignment: start;
-                        Button { text: "Save"; primary: true; clicked => { save-settings(); } }
+                        spacing: 10px;
+                        ActionButton {
+                            text: "Save";
+                            primary: true;
+                            state: fb-save.state == 2 ? 2 : 0;
+                            done-text: "Saved";
+                            clicked => { save-settings(); }
+                        }
+                        if fb-save.state == 3: StatusLine { fb: fb-save; vertical-alignment: center; }
                     }
                     Card {
                         VerticalLayout {
@@ -414,18 +556,23 @@ export component MainWindow inherits Window {
                                     vertical-alignment: center;
                                     horizontal-stretch: 1;
                                 }
-                                if connected && !app-display-setup: Button {
+                                if connected && !app-display-setup: ActionButton {
                                     text: "Set up";
                                     primary: true;
                                     enabled: !busy;
+                                    state: fb-setup.state == 1 ? 1 : 0;
+                                    busy-text: "Setting up...";
                                     clicked => { set-up-app-displays(); }
                                 }
-                                if connected && app-display-setup: Button {
+                                if connected && app-display-setup: ActionButton {
                                     text: "Remove";
                                     enabled: !busy;
+                                    state: fb-setup.state == 1 ? 1 : 0;
+                                    busy-text: "Removing...";
                                     clicked => { remove-app-display-setup(); }
                                 }
                             }
+                            if fb-setup.state == 3: StatusLine { fb: fb-setup; }
                         }
                     }
                     Card {
@@ -438,31 +585,16 @@ export component MainWindow inherits Window {
                                 spacing: 10px;
                                 alignment: start;
                                 Button { text: installed ? "Installed" : "Install to this PC"; enabled: !installed; clicked => { install(); } }
-                                Button {
+                                ActionButton {
                                     text: launcher-shortcut-exists ? "Remove launcher from Start menu" : "Add launcher to Start menu";
+                                    state: fb-install.state == 2 ? 2 : 0;
+                                    done-text: launcher-shortcut-exists ? "Added to Start menu" : "Removed from Start menu";
                                     clicked => { toggle-launcher-shortcut(); }
                                 }
                             }
+                            if fb-install.state == 3: StatusLine { fb: fb-install; }
                         }
                     }
-                }
-            }
-
-            // Status bar
-            HorizontalLayout {
-                spacing: 10px;
-                height: 24px;
-                if busy: Spinner {
-                    indeterminate: true;
-                    width: 18px;
-                    height: 18px;
-                }
-                Text {
-                    text: message;
-                    color: message-is-error ? #d1242f : Palette.foreground.transparentize(0.3);
-                    vertical-alignment: center;
-                    overflow: elide;
-                    horizontal-stretch: 1;
                 }
             }
         }
