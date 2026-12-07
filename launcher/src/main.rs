@@ -654,6 +654,7 @@ fn refresh_phone(ui: &MainWindow, force_restart: bool) {
             ui.set_phone_status("Connected".into());
             update_battery(ui);
             ui.set_app_display_setup(info.app_display_setup);
+            let old = with_state(|s| s.config.clone());
             let changed = with_state(|s| {
                 let mut changed = false;
                 if s.config.device_id.is_empty() && !info.serial_no.is_empty() {
@@ -670,7 +671,9 @@ fn refresh_phone(ui: &MainWindow, force_restart: bool) {
                 changed
             });
             if changed {
+                let _ = phone_renamed(&old);
                 load_settings_into_ui(ui);
+                refresh_shortcut_flags(ui);
             }
             if with_state(|s| s.apps.is_empty()) {
                 load_apps(ui);
@@ -868,6 +871,7 @@ fn run_main(start_call: bool) -> Result<(), slint::PlatformError> {
         move || {
             let ui = weak.unwrap();
             let name = ui.get_set_phone_name().trim().to_string();
+            let old = config();
             with_state(|s| {
                 if !name.is_empty() {
                     s.config.phone_name = name;
@@ -876,9 +880,10 @@ fn run_main(start_call: bool) -> Result<(), slint::PlatformError> {
                 s.config.app_args = ui.get_set_app_args().to_string();
                 s.config.call_args = ui.get_set_call_args().to_string();
             });
-            match with_state(|s| s.config.save()) {
+            let saved = with_state(|s| s.config.save()).map_err(|e| format!("Could not save the settings: {e}"));
+            match saved.and_then(|()| phone_renamed(&old)) {
                 Ok(()) => flash_feedback(&ui, Slot::Save, FbState::Done, "", DONE_FEEDBACK),
-                Err(e) => set_feedback(&ui, &Slot::Save, FbState::Error, &format!("Could not save the settings: {e}")),
+                Err(e) => set_feedback(&ui, &Slot::Save, FbState::Error, &e),
             }
             load_settings_into_ui(&ui);
             refresh_shortcut_flags(&ui);
@@ -1125,6 +1130,18 @@ fn check_call(weak: &Weak<MainWindow>, call: &Arc<Mutex<Option<CallSession>>>) {
 }
 
 /// After installing, point the existing shortcuts to the installed launcher
+/// Moves the Start menu shortcuts if the phone's name changed from `old`'s,
+/// so that they keep ending with " (<phone name>)"
+fn phone_renamed(old: &Config) -> Result<(), String> {
+    let new = config();
+    if old.phone_name == new.phone_name {
+        return Ok(());
+    }
+    shortcuts::rename_phone(old, &new)?;
+    recreate_shortcuts();
+    Ok(())
+}
+
 fn recreate_shortcuts() {
     let config = config();
     let apps = with_state(|s| s.apps.clone());
