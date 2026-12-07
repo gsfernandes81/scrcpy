@@ -903,9 +903,9 @@ export component MainWindow inherits Window {
                             }
                             Hint { text: "160 dpi matches 100% Windows scaling: use 240 for 150%, 320 for 200%. App windows open where and at the size they were last closed."; }
                             Text { text: "Extra scrcpy options for app windows"; }
-                            LineEdit { text <=> set-app-args; placeholder-text: "--no-audio"; }
+                            LineEdit { text <=> set-app-args; }
                             Text { text: "Extra scrcpy options for call audio"; }
-                            LineEdit { text <=> set-call-args; placeholder-text: "--no-video --audio-source=playback"; }
+                            LineEdit { text <=> set-call-args; }
                         }
                     }
                     HorizontalLayout {
