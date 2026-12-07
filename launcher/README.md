@@ -29,7 +29,7 @@ internet:
   scrcpy options for app windows, to create the app display on a virtual
   device, with its own power state, so that the main screen is not lit; it
   needs a companion device association created once with
-  `adb shell cmd companiondevice associate 0 com.android.shell --mac-address 02:63:72:63:70:79 --profile android.app.role.COMPANION_DEVICE_APP_STREAMING`,
+  `adb shell cmd companiondevice associate 0 com.android.shell 02:63:72:63:70:79 android.app.role.COMPANION_DEVICE_APP_STREAMING`,
   and falls back to hover moves). App
   displays are kept awake while their window is open (`--keep-active`). The
   phone screen window shows the lock screen if the phone is locked: unlock it
