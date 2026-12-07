@@ -36,7 +36,7 @@ public final class ProjectionIndicator {
     }
 
     public static void run() throws Exception {
-        IInterface manager = ServiceManager.getService("media_projection", "android.media.projection.IMediaProjectionManager");
+        IInterface manager = ServiceManager.getMediaProjectionManager();
         watchStdin();
         while (true) {
             if (hasActiveProjection(manager)) {

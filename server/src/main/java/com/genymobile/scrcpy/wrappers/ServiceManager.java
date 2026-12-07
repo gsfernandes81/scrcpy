@@ -47,6 +47,11 @@ public final class ServiceManager {
         }
     }
 
+    /** IMediaProjectionManager (used through reflection by ProjectionIndicator) */
+    public static IInterface getMediaProjectionManager() {
+        return getService("media_projection", "android.media.projection.IMediaProjectionManager");
+    }
+
     public static WindowManager getWindowManager() {
         if (windowManager == null) {
             windowManager = WindowManager.create();
