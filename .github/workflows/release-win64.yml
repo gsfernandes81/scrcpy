@@ -10,7 +10,8 @@ name: Windows release (client audio)
 # The zip also contains scrcpy-launcher.exe (launcher/), a GUI to open phone
 # apps from the Start menu and to toggle call audio.
 #
-# The upstream release workflow (release.yml) is left untouched.
+# This is the only workflow of the fork: upstream's multi-platform release
+# workflow (release.yml) was removed.
 
 on:
   workflow_dispatch:
