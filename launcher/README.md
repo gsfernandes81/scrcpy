@@ -24,7 +24,10 @@ internet:
   display created while the phone is asleep gets no input until then); the
   main screen is put back to sleep right after the app display got a few
   mouse hover moves (otherwise it goes back to sleep too). This is done on
-  the phone by the `--wake-display-only` option added by this fork. App
+  the phone by the `--wake-display-only` option added by this fork
+  (experimental alternative: add `--wake-display-only=power` to the extra
+  scrcpy options for app windows, to request the app display power on its
+  own, without lighting the main screen; it falls back to hover moves). App
   displays are kept awake while their window is open (`--keep-active`). The
   phone screen window shows the lock screen if the phone is locked: unlock it
   there. Apps opened together are opened one after the other (waking one app

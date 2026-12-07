@@ -460,6 +460,7 @@ scrcpy(struct scrcpy_options *options) {
         .vd_desktop_mode = options->vd_desktop_mode,
         .keep_active = options->keep_active,
         .wake_display_only = options->wake_display_only,
+        .wake_display_power = options->wake_display_power,
         .flex_display = options->flex_display,
         .ignore_video_encoder_constraints =
             options->ignore_video_encoder_constraints,

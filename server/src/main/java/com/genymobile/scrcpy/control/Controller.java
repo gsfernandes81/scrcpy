@@ -96,6 +96,7 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
     private final boolean powerOn;
     private final boolean keepActive;
     private final boolean wakeDisplayOnly;
+    private final String wakeDisplayMethod;
     private Thread wakeThread;
     private final CountDownLatch appStarted = new CountDownLatch(1);
 
@@ -130,6 +131,7 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
             this.powerOn = false;
             this.keepActive = false;
             this.wakeDisplayOnly = false;
+            this.wakeDisplayMethod = null;
             return;
         }
 
@@ -139,6 +141,7 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
         this.powerOn = options.getPowerOn();
         this.keepActive = options.getKeepActive();
         this.wakeDisplayOnly = options.getWakeDisplayOnly();
+        this.wakeDisplayMethod = options.getWakeDisplayMethod();
         initPointers();
         sender = new DeviceMessageSender(controlChannel);
 
@@ -289,7 +292,7 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
                 if (appStarted.await(5, TimeUnit.SECONDS)) {
                     Thread.sleep(300);
                 }
-                DisplayWaker.wake(data.virtualDisplayId);
+                DisplayWaker.wake(data.virtualDisplayId, "power".equals(wakeDisplayMethod));
             } catch (InterruptedException e) {
                 // ignore
             } catch (Throwable e) {
