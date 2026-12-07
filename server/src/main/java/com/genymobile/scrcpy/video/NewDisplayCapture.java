@@ -106,7 +106,7 @@ public class NewDisplayCapture extends SurfaceCapture {
             tracker = null;
             debouncer = null;
         }
-        this.useVirtualDevice = options.getWakeDisplayOnly() && "device".equals(options.getWakeDisplayMethod());
+        this.useVirtualDevice = options.getVirtualDevice();
     }
 
     @Override

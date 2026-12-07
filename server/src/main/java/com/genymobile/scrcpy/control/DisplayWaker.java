@@ -15,12 +15,14 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 
 /**
- * Wake a new virtual display of a sleeping device, without leaving the main display on.
+ * Make sure that a new virtual display is on, without leaving the main display on.
  * <p>
- * A virtual display created while the device sleeps receives no input. Waking it lights the main display as well, and putting the main display
- * back to sleep puts the virtual display back to sleep too, unless the virtual display received pointer movement while it was on (key events
- * do not count). So: wake it, send it a few mouse hover moves, exactly like those a computer mouse generates, put the main display to sleep, and
- * check that the virtual display stays on (retrying otherwise).
+ * A display created on a virtual device (see {@link VirtualDeviceDisplay}) has its own power state: it is on even if the device sleeps.
+ * <p>
+ * Otherwise (fallback), a virtual display created while the device sleeps receives no input. Waking it lights the main display as
+ * well, and putting the main display back to sleep puts the virtual display back to sleep too, unless the virtual display received pointer
+ * movement while it was on (key events do not count). So: wake it, send it a few mouse hover moves, exactly like those a computer mouse
+ * generates, put the main display to sleep, and check that the virtual display stays on (retrying otherwise).
  */
 public final class DisplayWaker {
 
@@ -91,51 +93,38 @@ public final class DisplayWaker {
     }
 
     /**
-     * The display is on a virtual device: it is in the display group of the virtual device, with its own power state.
+     * The display is on a virtual device: it is in the display group of the virtual device, with its own power state (on, even if the
+     * device sleeps). Wake the virtual device up in case it is not.
      *
-     * @return true if it is on while the main display is still off
+     * @return true if the display is on
      */
-    private static boolean wakeVirtualDeviceDisplay(int displayId) {
-        DisplayManager dm = ServiceManager.getDisplayManager();
-        Ln.i("Virtual device display " + displayId + ": group " + dm.getDisplayGroupId(displayId) + ", " + stateName(getDisplayState(displayId))
-                + "; main display " + stateName(getDisplayState(0)));
-        boolean on = waitDisplayOn(displayId, 1000);
-        if (!on && VirtualDeviceDisplay.wakeUp()) {
-            on = waitDisplayOn(displayId, 2000);
-            Ln.i("After waking up the virtual device: display " + displayId + " " + stateName(getDisplayState(displayId))
-                    + "; main display " + stateName(getDisplayState(0)));
-        }
+    private static boolean checkVirtualDeviceDisplay(int displayId) {
+        boolean on = waitDisplayOn(displayId, 1000) || (VirtualDeviceDisplay.wakeUp() && waitDisplayOn(displayId, 2000));
         if (!on) {
-            return false;
+            DisplayManager dm = ServiceManager.getDisplayManager();
+            Ln.w("Virtual device display " + displayId + " is not on (group " + dm.getDisplayGroupId(displayId) + ", "
+                    + stateName(getDisplayState(displayId)) + ")");
         }
-        if (getDisplayState(0) == Display.STATE_ON) {
-            Device.pressReleaseKeycode(KeyEvent.KEYCODE_SLEEP, 0, Device.INJECT_MODE_ASYNC);
-            SystemClock.sleep(800);
-        }
-        // Check that it stays on
-        SystemClock.sleep(1000);
-        int state = getDisplayState(displayId);
-        Ln.i("1 second later: display " + displayId + " " + stateName(state) + "; main display " + stateName(getDisplayState(0)));
-        return state == Display.STATE_ON;
+        return on;
     }
 
     /**
-     * Wake the virtual display only, if the device is asleep.
+     * Make sure the virtual display is on: on a virtual device, check it; otherwise wake it only, if the device is asleep.
      *
      * @return the attempt that worked (from 1), 0 if the device was already awake, -1 on failure
      */
     public static int wake(int displayId) {
+        if (VirtualDeviceDisplay.isActive()) {
+            if (checkVirtualDeviceDisplay(displayId)) {
+                Ln.i("Display " + displayId + " has its own power state (virtual device)");
+                return 1;
+            }
+            return -1;
+        }
+
         if (Device.isScreenOn(0)) {
             Ln.i("Device awake, display " + displayId + " needs no waking");
             return 0;
-        }
-
-        if (VirtualDeviceDisplay.isActive()) {
-            if (wakeVirtualDeviceDisplay(displayId)) {
-                Ln.i("Woke display " + displayId + " only (virtual device)");
-                return 1;
-            }
-            Ln.i("The virtual device display " + displayId + " is not on, using hover moves");
         }
 
         DisplayInfo info = ServiceManager.getDisplayManager().getDisplayInfo(displayId);

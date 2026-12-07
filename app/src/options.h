@@ -376,8 +376,7 @@ struct scrcpy_options {
     bool vd_desktop_mode;
     bool camera_torch;
     bool keep_active;
-    bool wake_display_only;
-    bool wake_display_device;
+    bool virtual_device;
     bool flex_display;
     bool ignore_video_encoder_constraints;
     bool update_terminal_title;

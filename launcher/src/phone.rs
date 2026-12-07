@@ -127,6 +127,8 @@ pub fn reconnect(config: &Config) -> Result<String, String> {
 pub struct DeviceInfo {
     pub model: String,
     pub serial_no: String,
+    /// App displays can be created on a virtual device (see `set_up_app_displays`)
+    pub app_display_setup: bool,
 }
 
 pub fn device_info(serial: &str) -> DeviceInfo {
@@ -135,58 +137,97 @@ pub fn device_info(serial: &str) -> DeviceInfo {
             .trim()
             .to_string(),
         serial_no: adb_s(serial, &["shell", "getprop", "ro.serialno"]).trim().to_string(),
+        app_display_setup: has_app_display_setup(serial),
     }
 }
 
-/// Parse `dumpsys trust`: is the current user's device locked?
-pub fn parse_trust_locked(output: &str) -> Option<bool> {
-    for line in output.lines() {
-        if line.contains("(current)") {
-            if let Some(pos) = line.find("deviceLocked=") {
-                let value: String = line[pos + 13..].chars().take_while(|c| c.is_alphanumeric()).collect();
-                return Some(value == "1" || value == "true");
-            }
-        }
-    }
-    None
-}
-
-/// True if using the phone requires its PIN/password/pattern
-pub fn is_locked(serial: &str) -> bool {
-    if let Some(locked) = parse_trust_locked(&adb_s(serial, &["shell", "dumpsys", "trust"])) {
-        return locked;
-    }
-    let window = adb_s(serial, &["shell", "dumpsys", "window"]);
-    [
-        "mDreamingLockscreen=true",
-        "mShowingLockscreen=true",
-        "isKeyguardShowing=true",
-        "mKeyguardShowing=true",
-    ]
-    .iter()
-    .any(|p| window.contains(p))
-}
-
-/// The result of waking the app display only (scrcpy --wake-display-only),
-/// from the scrcpy output, as a timing step
+/// How the app display was made usable (scrcpy --virtual-device), from the
+/// scrcpy output, as a timing step
 pub fn parse_wake_result(log: &str) -> Option<String> {
     log.lines().find_map(|l| {
-        if let Some(rest) = l.split("Woke display ").nth(1) {
-            if rest.contains("(virtual device)") {
-                return Some("wake app display (virtual device)".to_string());
-            }
+        if l.contains("has its own power state (virtual device)") {
+            Some("app display (virtual device)".to_string())
+        } else if l.contains("Virtual device display") && l.contains("is not on") {
+            Some("app display (virtual device, NOT ON)".to_string())
+        } else if let Some(rest) = l.split("Woke display ").nth(1) {
+            // Fallback: regular display woken with hover moves
             Some(match rest.split("(attempt ").nth(1).and_then(|a| a.strip_suffix(')')) {
-                Some("1") | None => "wake app display".to_string(),
-                Some(n) => format!("wake app display (attempt {n})"),
+                Some("1") | None => "wake app display (hover)".to_string(),
+                Some(n) => format!("wake app display (hover, attempt {n})"),
             })
         } else if l.contains("Could not keep display") {
-            Some("wake app display (FAILED)".to_string())
+            Some("wake app display (hover, FAILED)".to_string())
         } else if l.contains("needs no waking") {
-            Some("wake app display (phone was awake)".to_string())
+            Some("app display (regular, phone awake)".to_string())
         } else {
             None
         }
     })
+}
+
+/// Label of the companion device association that lets scrcpy create app
+/// displays on a virtual device (`--virtual-device`)
+const ASSOCIATION_MAC: &str = "02:63:72:63:70:79";
+
+/// Whether the output of `cmd companiondevice list 0` has our association
+pub fn parse_has_association(list: &str) -> bool {
+    list.lines().any(|l| l.to_lowercase().contains(ASSOCIATION_MAC))
+}
+
+/// Whether app displays can be created on a virtual device (with their own
+/// power state)
+pub fn has_app_display_setup(serial: &str) -> bool {
+    parse_has_association(&adb_s(serial, &["shell", "cmd", "companiondevice", "list", "0"]))
+}
+
+/// Create the companion device association for the shell (once), so that
+/// scrcpy can create app displays on a virtual device
+pub fn set_up_app_displays(serial: &str) -> Result<(), String> {
+    if has_app_display_setup(serial) {
+        return Ok(());
+    }
+    // USER_ID PACKAGE MAC_ADDRESS DEVICE_PROFILE (the help of some phones shows
+    // --mac-address and --profile options, but the arguments are read in
+    // this order)
+    let output = adb_s(
+        serial,
+        &[
+            "shell",
+            "cmd",
+            "companiondevice",
+            "associate",
+            "0",
+            "com.android.shell",
+            ASSOCIATION_MAC,
+            "android.app.role.COMPANION_DEVICE_APP_STREAMING",
+        ],
+    );
+    if has_app_display_setup(serial) {
+        Ok(())
+    } else {
+        Err(format!("The phone refused the setup: {}", output.trim()))
+    }
+}
+
+/// Remove the association created by `set_up_app_displays`
+pub fn remove_app_display_setup(serial: &str) -> Result<(), String> {
+    let base = [
+        "shell",
+        "cmd",
+        "companiondevice",
+        "disassociate",
+        "0",
+        "com.android.shell",
+    ];
+    let mut output = adb_s(serial, &[&base[..], &[ASSOCIATION_MAC]].concat());
+    if has_app_display_setup(serial) {
+        output = adb_s(serial, &[&base[..], &["--mac-address", ASSOCIATION_MAC]].concat());
+    }
+    if has_app_display_setup(serial) {
+        Err(format!("The phone did not remove the setup: {}", output.trim()))
+    } else {
+        Ok(())
+    }
 }
 
 pub fn bluetooth_enabled(serial: &str) -> Option<bool> {
@@ -430,31 +471,37 @@ mod tests {
 
     #[test]
     fn wake_result() {
-        let log =
-            "[server] INFO: New display: 2000x1250/240 (id=61)\n[server] INFO: Woke display 61 only (attempt 1)\n";
-        assert_eq!(parse_wake_result(log).as_deref(), Some("wake app display"));
-        let log = "[server] INFO: Woke display 61 only (attempt 3)\n";
-        assert_eq!(parse_wake_result(log).as_deref(), Some("wake app display (attempt 3)"));
-        let log = "[server] WARN: Could not keep display 61 awake on its own\n";
-        assert_eq!(parse_wake_result(log).as_deref(), Some("wake app display (FAILED)"));
-        let log = "[server] INFO: Woke display 79 only (virtual device)\n";
+        let log = "[server] INFO: New display: 2000x1250/240 (id=61)\n\
+                   [server] INFO: Display 61 has its own power state (virtual device)\n";
+        assert_eq!(parse_wake_result(log).as_deref(), Some("app display (virtual device)"));
+        let log = "[server] WARN: Virtual device display 61 is not on (group 3, DOZE)\n";
         assert_eq!(
             parse_wake_result(log).as_deref(),
-            Some("wake app display (virtual device)")
+            Some("app display (virtual device, NOT ON)")
+        );
+        let log = "[server] INFO: Woke display 61 only (attempt 1)\n";
+        assert_eq!(parse_wake_result(log).as_deref(), Some("wake app display (hover)"));
+        let log = "[server] INFO: Woke display 61 only (attempt 3)\n";
+        assert_eq!(
+            parse_wake_result(log).as_deref(),
+            Some("wake app display (hover, attempt 3)")
+        );
+        let log = "[server] WARN: Could not keep display 61 awake on its own\n";
+        assert_eq!(
+            parse_wake_result(log).as_deref(),
+            Some("wake app display (hover, FAILED)")
         );
         assert_eq!(parse_wake_result("INFO: Renderer: direct3d"), None);
     }
 
     #[test]
-    fn trust() {
-        let out = "Trust manager state:\n User \"Owner\" (id=0, flags=0x813) (current): trusted=0, trustManaged=0, \
-                   deviceLocked=1, isActiveUnlockRunning=0, strongAuthRequired=0x0\n User \"Secure Folder\" (id=150): deviceLocked=0\n";
-        assert_eq!(parse_trust_locked(out), Some(true));
-        assert_eq!(
-            parse_trust_locked(&out.replace("deviceLocked=1", "deviceLocked=0")),
-            Some(false)
-        );
-        assert_eq!(parse_trust_locked("nothing"), None);
+    fn association() {
+        let list = "Max ID: 23\nAssociation{mId=17, mPackageName='com.example', mDeviceMacAddress=null}\n\
+                    Association{mId=23, mUserId=0, mPackageName='com.android.shell', mDeviceMacAddress=02:63:72:63:70:79}\n";
+        assert!(parse_has_association(list));
+        assert!(!parse_has_association(
+            "Max ID: 17\nAssociation{mId=17, mDeviceMacAddress=null}\n"
+        ));
     }
 
     #[test]

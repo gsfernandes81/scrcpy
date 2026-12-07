@@ -95,7 +95,7 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
     private final boolean clipboardAutosync;
     private final boolean powerOn;
     private final boolean keepActive;
-    private final boolean wakeDisplayOnly;
+    private final boolean virtualDevice;
     private Thread wakeThread;
     private final CountDownLatch appStarted = new CountDownLatch(1);
 
@@ -129,7 +129,7 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
             this.clipboardAutosync = false;
             this.powerOn = false;
             this.keepActive = false;
-            this.wakeDisplayOnly = false;
+            this.virtualDevice = false;
             return;
         }
 
@@ -138,7 +138,7 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
         this.clipboardAutosync = options.getClipboardAutosync();
         this.powerOn = options.getPowerOn();
         this.keepActive = options.getKeepActive();
-        this.wakeDisplayOnly = options.getWakeDisplayOnly();
+        this.virtualDevice = options.getVirtualDevice();
         initPointers();
         sender = new DeviceMessageSender(controlChannel);
 
@@ -306,7 +306,7 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
         if (keepActive) {
             startKeepActiveThread();
         }
-        if (wakeDisplayOnly && supportsInputEvents) {
+        if (virtualDevice && supportsInputEvents) {
             startWakeThread();
         }
 

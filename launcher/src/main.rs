@@ -444,6 +444,7 @@ fn refresh_phone(ui: &MainWindow, force_restart: bool) {
         |ui, info| {
             ui.set_connected(true);
             ui.set_phone_status("Connected".into());
+            ui.set_app_display_setup(info.app_display_setup);
             let changed = with_state(|s| {
                 let mut changed = false;
                 if s.config.device_id.is_empty() && !info.serial_no.is_empty() {
@@ -686,6 +687,46 @@ fn run_main(start_call: bool) -> Result<(), slint::PlatformError> {
                 set_message(&ui, &format!("Could not update the shortcut: {e}"), true);
             }
             refresh_shortcut_flags(&ui);
+        }
+    });
+
+    // App displays on a virtual device (with their own power state)
+    ui.on_set_up_app_displays({
+        let weak = ui.as_weak();
+        move || {
+            let ui = weak.unwrap();
+            let config = config();
+            run_job(
+                &ui,
+                move |progress| {
+                    progress("Setting up the phone...");
+                    let serial = phone::connect(&config)?;
+                    phone::set_up_app_displays(&serial)
+                },
+                |ui, ()| {
+                    ui.set_app_display_setup(true);
+                    set_message(ui, "Set up: app windows now work while the phone sleeps", false);
+                },
+            );
+        }
+    });
+    ui.on_remove_app_display_setup({
+        let weak = ui.as_weak();
+        move || {
+            let ui = weak.unwrap();
+            let config = config();
+            run_job(
+                &ui,
+                move |progress| {
+                    progress("Removing the setup from the phone...");
+                    let serial = phone::connect(&config)?;
+                    phone::remove_app_display_setup(&serial)
+                },
+                |ui, ()| {
+                    ui.set_app_display_setup(false);
+                    set_message(ui, "Setup removed from the phone", false);
+                },
+            );
         }
     });
 

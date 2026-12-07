@@ -19,22 +19,21 @@ internet:
   if there is one (so pinning it to the taskbar works). This uses the
   `--window-icon=<png>` and `--window-app-id=<id>` options added by this fork.
 - **Locked phone**: the launcher never unlocks the phone (it neither asks for
-  nor stores its PIN). Apps open in their own display while the phone stays
-  locked, and if the phone is asleep only that display is woken up (an app
-  display created while the phone is asleep gets no input until then); the
-  main screen is put back to sleep right after the app display got a few
-  mouse hover moves (otherwise it goes back to sleep too). This is done on
-  the phone by the `--wake-display-only` option added by this fork
-  (experimental alternative: add `--wake-display-only=device` to the extra
-  scrcpy options for app windows, to create the app display on a virtual
-  device, with its own power state, so that the main screen is not lit; it
-  needs a companion device association created once with
-  `adb shell cmd companiondevice associate 0 com.android.shell 02:63:72:63:70:79 android.app.role.COMPANION_DEVICE_APP_STREAMING`,
-  and falls back to hover moves). App
-  displays are kept awake while their window is open (`--keep-active`). The
-  phone screen window shows the lock screen if the phone is locked: unlock it
-  there. Apps opened together are opened one after the other (waking one app
-  display would put another one back to sleep).
+  nor stores its PIN). Each app opens on its own display, created on an
+  Android virtual device (the `--virtual-device` option added by this fork):
+  that display has its own power state, so the app works while the phone
+  sleeps and stays locked, without waking it, and it is kept awake while its
+  window is open (`--keep-active`). Its clipboard is the phone's (synchronized
+  with the computer), and the phone keyboard is not shown on it
+  (`--display-ime-policy=hide`). This needs a one-time setup (Settings, "App
+  windows while the phone sleeps"), which registers a companion device for
+  adb on the phone; it is the same as
+  `adb shell cmd companiondevice associate 0 com.android.shell 02:63:72:63:70:79 android.app.role.COMPANION_DEVICE_APP_STREAMING`.
+  Without it (or before Android 14), scrcpy creates a regular display and, if
+  the phone is asleep, wakes only that display: the phone screen lights up
+  briefly, and is put back to sleep once the app display got a few mouse
+  hover moves (otherwise it goes back to sleep too). The phone screen window
+  shows the lock screen if the phone is locked: unlock it there.
 - **Encrypted connections only**: USB and wireless debugging (TLS). Legacy
   `adb tcpip` connections (unencrypted, unauthenticated) are not used.
 - **Call audio**: play the phone audio (including WhatsApp calls) on the
@@ -59,8 +58,8 @@ scrcpy-launcher.exe --call-audio                     # main window, call audio s
 Settings are stored in `%APPDATA%\scrcpy-launcher\config.json`, the app list,
 icons, window positions and scrcpy logs in `%LOCALAPPDATA%\scrcpy-launcher`.
 `logs\timing.log` there records how long each step of opening an app took
-(connecting, checking the lock, until the scrcpy window is shown, waking the
-app display).
+(connecting, until the scrcpy window is shown, and how the app display was
+made usable: "virtual device", or "hover" for the fallback).
 
 The app list and icons are exported by `scrcpy-server` itself (the
 `export_app_icons=<dir>` server option added by this fork).
