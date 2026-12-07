@@ -82,6 +82,12 @@ fn unused(processes: &[String]) -> bool {
     count("scrcpy") == 0 && count("scrcpy-launcher") <= 1
 }
 
+/// Stop the adb server now (Settings: Kill server)
+pub fn kill() {
+    let _ = procs::run(&procs::adb_exe(), &["kill-server".into()]);
+    let _ = std::fs::remove_file(marker());
+}
+
 /// When the launcher closes: stop the adb server if the launcher started it
 /// and nothing else of the launcher uses it
 pub fn stop_if_ours() {

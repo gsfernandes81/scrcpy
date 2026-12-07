@@ -82,6 +82,14 @@ fn is_secure(serial: &str) -> bool {
 }
 
 /// Returns the phone to use, and whether unencrypted connections were ignored
+/// The phone if it is connected, without starting the adb server
+pub fn find_phone(config: &Config) -> Option<String> {
+    if !crate::adb_server::is_running() {
+        return None;
+    }
+    find_device(config).0
+}
+
 fn find_device(config: &Config) -> (Option<String>, bool) {
     let devices = parse_devices(&adb(&["devices"]));
     let secure: Vec<String> = devices.iter().filter(|d| is_secure(d)).cloned().collect();
@@ -138,6 +146,41 @@ pub fn device_info(serial: &str) -> DeviceInfo {
             .to_string(),
         serial_no: adb_s(serial, &["shell", "getprop", "ro.serialno"]).trim().to_string(),
         app_display_setup: has_app_display_setup(serial),
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Battery {
+    pub level: i32,
+    pub charging: bool,
+}
+
+pub fn battery(serial: &str) -> Option<Battery> {
+    parse_battery(&adb_s(serial, &["shell", "dumpsys", "battery"]))
+}
+
+/// From `dumpsys battery`: "level: 82", "status: 2" (2 charging, 5 full)
+pub fn parse_battery(out: &str) -> Option<Battery> {
+    let field = |name: &str| {
+        out.lines()
+            .filter_map(|l| l.trim().strip_prefix(name)?.strip_prefix(':'))
+            .find_map(|v| v.trim().parse::<i32>().ok())
+    };
+    let level = field("level")?;
+    let scale = field("scale").filter(|s| *s > 0).unwrap_or(100);
+    Some(Battery {
+        level: level * 100 / scale,
+        charging: field("status") == Some(2),
+    })
+}
+
+/// Stop an app on the phone (its window then shows an empty display)
+pub fn force_stop(serial: &str, package: &str) -> Result<(), String> {
+    let out = adb_s(serial, &["shell", "am", "force-stop", package]);
+    if out.trim().is_empty() {
+        Ok(())
+    } else {
+        Err(format!("Could not stop the app: {}", out.trim()))
     }
 }
 
@@ -467,6 +510,14 @@ mod tests {
         assert_eq!(classify_serial("192.168.1.5:5555"), Transport::CheckPort(5555));
         assert_eq!(classify_serial("R5CWC1XMJYX"), Transport::Secure);
         assert_eq!(classify_serial("emulator-5554"), Transport::Secure);
+    }
+
+    #[test]
+    fn battery() {
+        let out = "Current Battery Service state:\n  AC powered: false\n  USB powered: true\n  status: 2\n  health: 2\n  present: true\n  level: 82\n  scale: 100\n";
+        assert_eq!(parse_battery(out), Some(Battery { level: 82, charging: true }));
+        assert_eq!(parse_battery("  status: 3\n  level: 7\n").unwrap(), Battery { level: 7, charging: false });
+        assert_eq!(parse_battery("error: closed"), None);
     }
 
     #[test]

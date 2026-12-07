@@ -21,6 +21,16 @@ pub struct Config {
     pub bluetooth_off_during_calls: bool,
     /// Version of the Start menu shortcuts (recreated when it changes)
     pub shortcuts_version: u32,
+    /// Apps shown first in the list (packages)
+    pub favourites: Vec<String>,
+    /// Apps left out of the list unless "Hidden apps" is shown (packages)
+    pub hidden: Vec<String>,
+    /// App list order: "name" or "recent"
+    pub sort: String,
+    pub show_system: bool,
+    pub show_hidden: bool,
+    /// Stop the adb server when the launcher closes (if it started it)
+    pub stop_adb_on_close: bool,
 }
 
 impl Default for Config {
@@ -34,6 +44,12 @@ impl Default for Config {
             call_args: "--no-video --audio-source=playback".into(),
             bluetooth_off_during_calls: true,
             shortcuts_version: 0,
+            favourites: Vec::new(),
+            hidden: Vec::new(),
+            sort: "name".into(),
+            show_system: false,
+            show_hidden: false,
+            stop_adb_on_close: true,
         }
     }
 }
@@ -90,6 +106,30 @@ pub fn config_path() -> PathBuf {
     env_dir("APPDATA", ".config")
         .join("scrcpy-launcher")
         .join("config.json")
+}
+
+/// When each app was last opened from this computer (package: Unix time),
+/// written by the launcher processes that open app windows
+fn recent_path() -> PathBuf {
+    data_dir().join("recent.json")
+}
+
+pub fn load_recent() -> std::collections::HashMap<String, u64> {
+    std::fs::read_to_string(recent_path())
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn record_opened(package: &str) {
+    let mut recent = load_recent();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    recent.insert(package.to_string(), now);
+    let _ = std::fs::create_dir_all(data_dir());
+    let _ = std::fs::write(recent_path(), serde_json::to_string(&recent).unwrap_or_default());
 }
 
 /// Cache (app list and icons) and logs

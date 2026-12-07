@@ -1,15 +1,21 @@
 import { Button, LineEdit, ListView, CheckBox, ComboBox, SpinBox, Switch, Spinner, Palette, ScrollView } from "std-widgets.slint";
 
 export struct AppRow {
+    // Non-empty: a section caption ("Favourites", "All apps") instead of an app
+    header: string,
     name: string,
     package: string,
     icon: image,
     has-icon: bool,
     initial: string,
     in-start: bool,
-    // Feedback on the row's buttons: 0 idle, 1 busy, 2 done
+    favourite: bool,
+    hidden: bool,
+    // Feedback on the Open button: 0 idle, 1 busy, 2 done (with optional
+    // labels, "Opening..." and "Opened" otherwise)
     open-state: int,
-    start-state: int,
+    busy-text: string,
+    done-text: string,
     // Error about this app (shown under the row)
     error: string,
 }
@@ -21,9 +27,73 @@ export struct Fb {
     text: string,
 }
 
+// Windows 11 (WinUI 3) surfaces
 global Theme {
-    out property <color> ok: Palette.color-scheme == ColorScheme.dark ? #3fb950 : #1a7f37;
-    out property <color> error: Palette.color-scheme == ColorScheme.dark ? #ff7b72 : #cf222e;
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    out property <color> ok: dark ? #3fb950 : #1a7f37;
+    out property <color> error: dark ? #ff7b72 : #cf222e;
+    // Window background (Mica-like), page layer and cards on it
+    out property <color> mica: dark ? #202020 : #f3f3f3;
+    out property <color> layer: dark ? #272727 : #f9f9f9;
+    out property <color> card: dark ? #2b2b2b : #fdfdfd;
+    out property <color> card-hover: dark ? #323232 : #f6f6f6;
+    out property <color> stroke: dark ? #1c1c1c : #e5e5e5;
+    out property <color> subtle-hover: dark ? #ffffff0f : #0000000a;
+    out property <color> danger: #c42b1c;
+    // Text and icons of destructive actions (WinUI SystemFillColorCritical)
+    out property <color> critical: dark ? #ff99a4 : #c42b1c;
+    out property <color> flyout: dark ? #2c2c2c : #f9f9f9;
+}
+
+// Menus (WinUI MenuFlyout look): a panel of rows, shown in a PopupWindow
+component MenuPanel inherits Rectangle {
+    background: Theme.flyout;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Theme.stroke;
+    drop-shadow-blur: 16px;
+    drop-shadow-offset-y: 8px;
+    drop-shadow-color: #00000038;
+}
+
+component MenuRow inherits Rectangle {
+    in property <image> icon;
+    in property <string> text;
+    // Destructive action: red text and icon
+    in property <bool> danger;
+    callback clicked();
+    height: 32px;
+    border-radius: 4px;
+    background: touch.has-hover ? Theme.subtle-hover : transparent;
+    accessible-role: button;
+    accessible-label: text;
+    accessible-action-default => { root.clicked(); }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 16px;
+        spacing: 12px;
+        Image {
+            source: root.icon;
+            width: 16px;
+            height: 16px;
+            y: (parent.height - self.height) / 2;
+            colorize: root.danger ? Theme.critical : Palette.foreground;
+        }
+        Text {
+            text: root.text;
+            vertical-alignment: center;
+            color: root.danger ? Theme.critical : Palette.foreground;
+        }
+    }
+    touch := TouchArea { clicked => { root.clicked(); } }
+}
+
+component MenuSeparatorLine inherits Rectangle {
+    height: 9px;
+    Rectangle {
+        height: 1px;
+        background: Theme.stroke;
+    }
 }
 
 // A button that shows its own progress ("Opening..." with a spinner) and a
@@ -31,6 +101,7 @@ global Theme {
 // widest label, so it does not jump.
 component ActionButton inherits Rectangle {
     in property <string> text;
+    in property <image> icon;
     in property <bool> primary;
     in property <bool> enabled: true;
     // 0 idle, 1 busy, 2 done
@@ -48,6 +119,8 @@ component ActionButton inherits Rectangle {
         width: parent.width;
         height: parent.height;
         text: root.text;
+        icon: root.icon;
+        colorize-icon: true;
         primary: root.primary;
         enabled: root.enabled;
         opacity: root.state == 0 ? 1 : 0;
@@ -91,6 +164,62 @@ component ActionButton inherits Rectangle {
     }
 }
 
+// A flat icon-only button with a tooltip (and a spinner while busy)
+component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> tooltip;
+    in property <bool> busy;
+    in property <bool> active;
+    callback clicked();
+    width: 32px;
+    height: 32px;
+    border-radius: 4px;
+    background: touch.pressed ? Theme.subtle-hover.transparentize(-0.5) : touch.has-hover || active ? Theme.subtle-hover : transparent;
+    accessible-role: button;
+    accessible-label: tooltip;
+    accessible-action-default => { root.clicked(); }
+    if !busy: Image {
+        source: icon;
+        colorize: Palette.foreground;
+        width: 16px;
+        height: 16px;
+    }
+    if busy: Spinner {
+        indeterminate: true;
+        width: 16px;
+        height: 16px;
+    }
+    touch := TouchArea {
+        enabled: !root.busy;
+        clicked => { root.clicked(); }
+    }
+    Tooltip { text: @markdown("\{root.tooltip}"); }
+}
+
+// A red button for an action that cannot be undone
+component DangerButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> busy;
+    callback clicked();
+    min-width: label.preferred-width + 28px;
+    height: 32px;
+    border-radius: 4px;
+    background: touch.pressed ? Theme.danger.darker(0.25) : touch.has-hover ? Theme.danger.darker(0.12) : Theme.danger;
+    opacity: busy ? 0.6 : 1;
+    accessible-role: button;
+    accessible-label: text;
+    accessible-action-default => { root.clicked(); }
+    label := Text {
+        text: root.text;
+        color: white;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        enabled: !root.busy;
+        clicked => { root.clicked(); }
+    }
+}
+
 // Progress text (grey) or an error (red) for an action, under its control
 component StatusLine inherits Text {
     in property <Fb> fb;
@@ -101,15 +230,21 @@ component StatusLine inherits Text {
 }
 
 component Card inherits Rectangle {
-    background: Palette.alternate-background;
-    border-radius: 8px;
+    background: Theme.card;
+    border-radius: 4px;
     border-width: 1px;
-    border-color: Palette.border;
+    border-color: Theme.stroke;
 }
 
 component SectionTitle inherits Text {
     font-size: 15px;
     font-weight: 600;
+}
+
+component PageTitle inherits Text {
+    font-size: 28px;
+    font-weight: 600;
+    vertical-alignment: center;
 }
 
 component Hint inherits Text {
@@ -123,10 +258,12 @@ component NavItem inherits Rectangle {
     in property <image> icon;
     in property <bool> selected;
     callback clicked();
-    height: 40px;
-    border-radius: 6px;
-    background: selected ? Palette.selection-background.transparentize(0.6)
-        : touch.has-hover ? Palette.foreground.transparentize(0.94) : transparent;
+    height: 36px;
+    border-radius: 4px;
+    background: selected || touch.has-hover ? Theme.subtle-hover : transparent;
+    accessible-role: tab;
+    accessible-label: label;
+    accessible-action-default => { root.clicked(); }
     Rectangle {
         x: 0;
         width: 3px;
@@ -135,112 +272,227 @@ component NavItem inherits Rectangle {
         background: selected ? Palette.accent-background : transparent;
     }
     HorizontalLayout {
-        padding-left: 14px;
-        spacing: 10px;
+        padding-left: 12px;
+        spacing: 14px;
         Image {
             source: icon;
-            width: 18px;
-            height: 18px;
+            width: 16px;
+            height: 16px;
             y: (parent.height - self.height) / 2;
-            colorize: selected ? Palette.accent-background : Palette.foreground;
+            colorize: Palette.foreground;
         }
         Text { text: label; font-size: 14px; vertical-alignment: center; font-weight: selected ? 600 : 400; }
     }
     touch := TouchArea { clicked => { root.clicked(); } }
 }
 
+// Battery outline filled up to the level (red when low)
+component BatteryIcon inherits Rectangle {
+    in property <int> level;
+    width: 16px;
+    height: 10px;
+    property <color> ink: level <= 15 ? Theme.error : Palette.foreground.transparentize(0.4);
+    Rectangle {
+        x: 0;
+        width: 14px;
+        border-width: 1.2px;
+        border-radius: 2px;
+        border-color: ink;
+        Rectangle {
+            x: 2px;
+            y: 2px;
+            height: parent.height - 4px;
+            width: (parent.width - 4px) * max(0, min(100, level)) / 100;
+            border-radius: 1px;
+            background: ink;
+        }
+    }
+    Rectangle {
+        x: 14.6px;
+        y: 3px;
+        width: 1.4px;
+        height: 4px;
+        background: ink;
+    }
+}
+
 component AppItem inherits Rectangle {
     in property <AppRow> app;
+    // To open the menu upwards near the bottom of the window
+    in property <length> window-height;
     callback open();
-    callback toggle-start();
-    height: app.error == "" ? 60px : 84px;
-    border-radius: 6px;
-    background: app.error != "" ? Theme.error.transparentize(0.93)
-        : touch.has-hover ? Palette.foreground.transparentize(0.95) : transparent;
-    touch := TouchArea {
-        double-clicked => { root.open(); }
+    // "favourite", "start", "hide" or "force-stop"
+    callback action(string);
+    property <length> menu-x;
+    property <length> menu-y;
+    property <length> menu-width: 230px;
+    property <length> menu-height: 4 * 32px + 9px + 10px;
+    // Show the app menu at (x, y) in the row, kept inside the window
+    function show-menu(x: length, y: length) {
+        menu-x = max(0, min(x, root.width - menu-width - 4px));
+        menu-y = root.absolute-position.y + y + menu-height + 8px > window-height ? y - menu-height - 4px : y;
+        menu.show();
     }
-    VerticalLayout {
-    padding-bottom: app.error == "" ? 0 : 8px;
-    HorizontalLayout {
-        height: 60px;
-        padding-left: 10px;
-        padding-right: 10px;
-        spacing: 14px;
-        alignment: stretch;
-        Rectangle {
-            width: 40px;
-            height: 40px;
-            y: (parent.height - self.height) / 2;
-            border-radius: 10px;
-            background: app.has-icon ? transparent : Palette.accent-background;
-            Image {
-                source: app.icon;
-                visible: app.has-icon;
-                width: 40px;
-                height: 40px;
-                image-rendering: smooth;
-            }
-            Text {
-                visible: !app.has-icon;
-                text: app.initial;
-                color: Palette.accent-foreground;
-                font-size: 18px;
-                font-weight: 600;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
-        }
-        VerticalLayout {
-            alignment: center;
-            horizontal-stretch: 1;
-            Text { text: app.name; font-size: 14px; font-weight: 600; overflow: elide; }
-            Text { text: app.package; font-size: 11px; color: Palette.foreground.transparentize(0.45); overflow: elide; }
-        }
-        VerticalLayout {
-            alignment: center;
-            ActionButton {
-                text: app.in-start ? "In Start menu" : "Add to Start";
-                state: app.start-state;
-                done-text: app.in-start ? "Added to Start" : "Removed";
-                clicked => { root.toggle-start(); }
-            }
-        }
-        VerticalLayout {
-            alignment: center;
-            ActionButton {
-                text: "Open";
-                primary: true;
-                state: app.open-state;
-                busy-text: "Opening...";
-                clicked => { root.open(); }
+    menu := PopupWindow {
+        x: root.menu-x;
+        y: root.menu-y;
+        width: root.menu-width;
+        MenuPanel {
+            VerticalLayout {
+                padding: 4px;
+                MenuRow {
+                    text: app.favourite ? "Remove from favourites" : "Add to favourites";
+                    icon: @image-url("icons/menu-star.svg");
+                    clicked => { root.action("favourite"); }
+                }
+                MenuRow {
+                    text: app.in-start ? "Remove from Start" : "Add to Start";
+                    icon: @image-url("icons/menu-pin.svg");
+                    clicked => { root.action("start"); }
+                }
+                MenuRow {
+                    text: app.hidden ? "Unhide app" : "Hide app";
+                    icon: app.hidden ? @image-url("icons/menu-show.svg") : @image-url("icons/menu-hide.svg");
+                    clicked => { root.action("hide"); }
+                }
+                MenuSeparatorLine { }
+                MenuRow {
+                    text: "Force stop app";
+                    icon: @image-url("icons/menu-stop.svg");
+                    danger: true;
+                    clicked => { root.action("force-stop"); }
+                }
             }
         }
     }
-    if app.error != "": Text {
-        text: app.error;
-        color: Theme.error;
+    height: app.header != "" ? 34px : app.error == "" ? 72px : 94px;
+    if app.header != "": Text {
+        x: 2px;
+        y: parent.height - self.height - 8px;
+        text: app.header;
         font-size: 12px;
-        overflow: elide;
-        x: 64px;
-        width: parent.width - 74px;
+        font-weight: 600;
+        color: Palette.foreground.transparentize(0.4);
     }
+    if app.header == "": card := Rectangle {
+        y: 0;
+        height: parent.height - 4px;
+        border-radius: 4px;
+        border-width: 1px;
+        border-color: Theme.stroke;
+        background: app.error != "" ? Theme.error.transparentize(0.93) : touch.has-hover ? Theme.card-hover : Theme.card;
+        Rectangle {
+            touch := TouchArea {
+                double-clicked => { root.open(); }
+                pointer-event(event) => {
+                    if event.button == PointerEventButton.right && event.kind == PointerEventKind.up {
+                        root.show-menu(self.mouse-x, self.mouse-y);
+                    }
+                }
+            }
+            VerticalLayout {
+                padding-bottom: app.error == "" ? 0 : 8px;
+                opacity: app.hidden ? 0.55 : 1;
+                HorizontalLayout {
+                    height: 68px;
+                    padding-left: 16px;
+                    padding-right: 10px;
+                    spacing: 16px;
+                    Rectangle {
+                        width: 32px;
+                        height: 32px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 7px;
+                        background: app.has-icon ? transparent : Palette.accent-background;
+                        Image {
+                            source: app.icon;
+                            visible: app.has-icon;
+                            width: 32px;
+                            height: 32px;
+                            image-rendering: smooth;
+                        }
+                        Text {
+                            visible: !app.has-icon;
+                            text: app.initial;
+                            color: Palette.accent-foreground;
+                            font-size: 15px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Text { text: app.name; font-size: 14px; overflow: elide; }
+                            if app.favourite: Image {
+                                source: @image-url("icons/star-filled.svg");
+                                colorize: #c78a00;
+                                width: 12px;
+                                height: 12px;
+                                y: (parent.height - self.height) / 2;
+                            }
+                            if app.hidden: Text { text: "Hidden"; font-size: 11px; vertical-alignment: center; color: Palette.foreground.transparentize(0.45); }
+                            Rectangle { horizontal-stretch: 1; }
+                        }
+                        Text { text: app.package; font-size: 12px; color: Palette.foreground.transparentize(0.4); overflow: elide; }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        ActionButton {
+                            text: "Open";
+                            primary: true;
+                            state: app.open-state;
+                            busy-text: app.busy-text != "" ? app.busy-text : "Opening...";
+                            done-text: app.done-text != "" ? app.done-text : "Opened";
+                            clicked => { root.open(); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        more := IconButton {
+                            icon: @image-url("icons/more.svg");
+                            tooltip: "More options";
+                            clicked => {
+                                root.show-menu(
+                                    self.absolute-position.x - root.absolute-position.x + self.width,
+                                    self.absolute-position.y - root.absolute-position.y + self.height + 2px);
+                            }
+                        }
+                    }
+                }
+                if app.error != "": Text {
+                    text: app.error;
+                    color: Theme.error;
+                    font-size: 12px;
+                    overflow: elide;
+                    x: 64px;
+                    width: parent.width - 74px;
+                }
+            }
+        }
     }
 }
 
 export component MainWindow inherits Window {
     title: phone-name + " - scrcpy";
     icon: @image-url("../../app/data/scrcpy.png");
-    preferred-width: 820px;
-    preferred-height: 640px;
-    min-width: 640px;
-    min-height: 460px;
-    default-font-size: 13px;
+    preferred-width: 900px;
+    preferred-height: 660px;
+    min-width: 680px;
+    min-height: 480px;
+    default-font-size: 14px;
+    background: Theme.mica;
 
     // Header
     in property <string> phone-name: "Phone";
     in property <string> phone-status: "Not connected";
     in property <bool> connected;
+    // Battery level in percent (-1: unknown)
+    in property <int> battery-level: -1;
+    in property <bool> battery-charging;
     in property <bool> busy;
     in property <bool> app-display-setup;
     // Feedback about actions, shown next to their controls
@@ -253,13 +505,17 @@ export component MainWindow inherits Window {
     in property <Fb> fb-save;
     in property <Fb> fb-setup;
     in property <Fb> fb-install;
+    in property <Fb> fb-adb;
     in-out property <int> page: 0;
 
     // Apps
     in property <[AppRow]> apps;
     in property <int> app-total;
     in-out property <string> search;
-    in-out property <bool> show-system;
+    in property <bool> show-system;
+    in property <bool> show-hidden;
+    // 0: by name, 1: recently used
+    in property <int> sort;
 
     // Call audio
     in property <bool> call-running;
@@ -274,6 +530,7 @@ export component MainWindow inherits Window {
     in-out property <int> set-dpi: 160;
     in-out property <string> set-app-args;
     in-out property <string> set-call-args;
+    in-out property <bool> stop-adb-on-close: true;
     in property <bool> installed;
     in property <string> install-location;
     in property <bool> launcher-shortcut-exists;
@@ -281,8 +538,12 @@ export component MainWindow inherits Window {
     callback refresh-phone();
     callback load-apps();
     callback filter-changed();
+    // "system" or "hidden"
+    callback toggle-filter(string);
+    callback set-sort(int);
     callback open-app(string);
-    callback toggle-app-shortcut(string);
+    // package, then "favourite", "start", "hide" or "force-stop"
+    callback app-action(string, string);
     callback mirror-phone();
     callback toggle-call();
     callback mic-changed();
@@ -294,120 +555,238 @@ export component MainWindow inherits Window {
     callback set-up-app-displays();
     callback remove-app-display-setup();
     callback toggle-launcher-shortcut();
+    callback kill-adb-server();
+    callback stop-adb-on-close-changed();
 
     HorizontalLayout {
-        // Sidebar
-        Rectangle {
-            width: 210px;
-            background: Palette.alternate-background;
-            VerticalLayout {
-                padding: 12px;
-                spacing: 4px;
-                HorizontalLayout {
-                    padding: 6px;
-                    padding-bottom: 14px;
-                    spacing: 10px;
+        // Navigation pane
+        VerticalLayout {
+            width: 228px;
+            padding: 6px;
+            padding-top: 10px;
+            spacing: 4px;
+            HorizontalLayout {
+                z: 1;
+                padding-left: 8px;
+                padding-right: 2px;
+                padding-bottom: 14px;
+                spacing: 10px;
+                Rectangle {
+                    width: 48px;
+                    height: 48px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 24px;
+                    background: Palette.accent-background.transparentize(0.86);
                     Image {
-                        source: @image-url("../../app/data/scrcpy.png");
-                        width: 32px;
-                        height: 32px;
+                        source: @image-url("icons/device.svg");
+                        colorize: Palette.foreground;
+                        width: 24px;
+                        height: 24px;
                     }
-                    VerticalLayout {
-                        alignment: center;
-                        Text { text: phone-name; font-size: 15px; font-weight: 700; overflow: elide; }
-                        HorizontalLayout {
-                            spacing: 6px;
-                            Rectangle {
-                                width: 8px;
-                                height: 8px;
-                                y: (parent.height - self.height) / 2;
-                                border-radius: 4px;
-                                background: connected ? #2ea043 : #8b8b8b;
-                            }
-                            Text { text: phone-status; font-size: 11px; color: Palette.foreground.transparentize(0.35); overflow: elide; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    Text { text: phone-name; font-size: 14px; font-weight: 600; overflow: elide; }
+                    if connected && battery-level >= 0: HorizontalLayout {
+                        spacing: 6px;
+                        BatteryIcon {
+                            level: battery-level;
+                            y: (parent.height - self.height) / 2;
+                        }
+                        Text {
+                            text: battery-level + "%" + (battery-charging ? " · Charging" : "");
+                            font-size: 12px;
+                            color: Palette.foreground.transparentize(0.4);
                         }
                     }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Rectangle {
+                            width: 8px;
+                            height: 8px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 4px;
+                            background: connected ? #0f7b0f : #8b8b8b;
+                        }
+                        Text { text: phone-status; font-size: 12px; color: Palette.foreground.transparentize(0.4); overflow: elide; }
+                    }
                 }
-                NavItem { label: "Apps"; icon: @image-url("icons/apps.svg"); selected: page == 0; clicked => { page = 0; } }
-                NavItem { label: "Call audio"; icon: @image-url("icons/phone.svg"); selected: page == 1; clicked => { page = 1; } }
-                NavItem { label: "Settings"; icon: @image-url("icons/settings.svg"); selected: page == 2; clicked => { page = 2; } }
-                Rectangle { vertical-stretch: 1; }
-                ActionButton {
-                    text: "Phone screen";
-                    state: fb-phone-screen.state == 1 ? 1 : 0;
-                    busy-text: "Opening...";
-                    clicked => { mirror-phone(); }
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        icon: @image-url("icons/refresh.svg");
+                        tooltip: "Reconnect to phone";
+                        busy: fb-phone.state == 1;
+                        clicked => { refresh-phone(); }
+                    }
                 }
-                if fb-phone-screen.state == 3: StatusLine { fb: fb-phone-screen; }
-                ActionButton {
-                    text: "Reconnect";
-                    state: fb-phone.state == 1 ? 1 : 0;
-                    busy-text: "Connecting...";
-                    clicked => { refresh-phone(); }
-                }
-                if fb-phone.state == 3: StatusLine { fb: fb-phone; }
             }
+            if fb-phone.state == 3: StatusLine {
+                fb: fb-phone;
+                x: 8px;
+                width: parent.width - 16px;
+            }
+            NavItem { label: "Apps"; icon: @image-url("icons/apps.svg"); selected: page == 0; clicked => { page = 0; } }
+            NavItem { label: "Call audio"; icon: @image-url("icons/phone.svg"); selected: page == 1; clicked => { page = 1; } }
+            Rectangle { vertical-stretch: 1; }
+            NavItem { label: "Settings"; icon: @image-url("icons/settings.svg"); selected: page == 2; clicked => { page = 2; } }
         }
 
-        // Content
-        VerticalLayout {
-            padding: 20px;
-            spacing: 14px;
+        // Page, on a lighter layer with a rounded corner
+        Rectangle {
             horizontal-stretch: 1;
+            Rectangle {
+                x: 0;
+                y: 0;
+                // Past the window edges: only the top and left borders show
+                width: parent.width + 8px;
+                height: parent.height + 8px;
+                background: Theme.layer;
+                border-top-left-radius: 8px;
+                border-width: 1px;
+                border-color: Theme.stroke;
+            }
+        VerticalLayout {
+            padding: 24px;
+            padding-left: 32px;
+            padding-right: 32px;
+            spacing: 14px;
 
             // Apps page
             if page == 0: VerticalLayout {
                 spacing: 12px;
                 vertical-stretch: 1;
                 HorizontalLayout {
-                    spacing: 10px;
-                    Text { text: "Apps"; font-size: 24px; font-weight: 600; vertical-alignment: center; }
+                    spacing: 8px;
+                    PageTitle { text: "Apps"; }
                     Rectangle { horizontal-stretch: 1; }
-                    ActionButton {
-                        text: app-total == 0 ? "Load apps from phone" : "Refresh list";
-                        state: fb-apps.state == 1 ? 1 : 0;
-                        busy-text: "Loading apps...";
-                        clicked => { load-apps(); }
+                    VerticalLayout {
+                        alignment: center;
+                        ActionButton {
+                            text: "Open phone screen";
+                            icon: @image-url("icons/open-phone.svg");
+                            primary: true;
+                            state: fb-phone-screen.state == 1 ? 1 : 0;
+                            busy-text: "Opening...";
+                            clicked => { mirror-phone(); }
+                        }
                     }
                 }
+                if fb-phone-screen.state == 3: StatusLine { fb: fb-phone-screen; }
                 if fb-apps.state == 1 || fb-apps.state == 3: StatusLine { fb: fb-apps; }
                 HorizontalLayout {
-                    spacing: 12px;
+                    spacing: 4px;
                     LineEdit {
                         placeholder-text: "Search apps";
                         text <=> search;
                         horizontal-stretch: 1;
                         edited => { filter-changed(); }
                     }
-                    CheckBox {
-                        text: "System apps";
-                        checked <=> show-system;
-                        toggled => { filter-changed(); }
+                    Rectangle { width: 8px; }
+                    IconButton {
+                        icon: @image-url("icons/refresh.svg");
+                        tooltip: "Refresh the app list";
+                        busy: fb-apps.state == 1;
+                        y: (parent.height - self.height) / 2;
+                        clicked => { load-apps(); }
+                    }
+                    Rectangle {
+                        width: 32px;
+                        sort-popup := PopupWindow {
+                            x: 0;
+                            y: 36px;
+                            width: 200px;
+                            MenuPanel {
+                                VerticalLayout {
+                                    padding: 4px;
+                                    MenuRow {
+                                        text: "Name (A to Z)";
+                                        icon: sort == 0 ? @image-url("icons/menu-check.svg") : @image-url("");
+                                        clicked => { set-sort(0); }
+                                    }
+                                    MenuRow {
+                                        text: "Recently used";
+                                        icon: sort == 1 ? @image-url("icons/menu-check.svg") : @image-url("");
+                                        clicked => { set-sort(1); }
+                                    }
+                                }
+                            }
+                        }
+                        IconButton {
+                            y: (parent.height - self.height) / 2;
+                            icon: @image-url("icons/sort.svg");
+                            tooltip: "Sort";
+                            clicked => { sort-popup.show(); }
+                        }
+                    }
+                    Rectangle {
+                        width: 32px;
+                        filter-popup := PopupWindow {
+                            x: 32px - 200px;
+                            y: 36px;
+                            width: 200px;
+                            MenuPanel {
+                                VerticalLayout {
+                                    padding: 4px;
+                                    MenuRow {
+                                        text: "System apps";
+                                        icon: show-system ? @image-url("icons/menu-check.svg") : @image-url("");
+                                        clicked => { toggle-filter("system"); }
+                                    }
+                                    MenuRow {
+                                        text: "Hidden apps";
+                                        icon: show-hidden ? @image-url("icons/menu-check.svg") : @image-url("");
+                                        clicked => { toggle-filter("hidden"); }
+                                    }
+                                }
+                            }
+                        }
+                        IconButton {
+                            y: (parent.height - self.height) / 2;
+                            icon: @image-url("icons/filter.svg");
+                            tooltip: "Filter";
+                            active: show-system || show-hidden;
+                            clicked => { filter-popup.show(); }
+                        }
                     }
                 }
-                Card {
+                Rectangle {
                     vertical-stretch: 1;
-                    if apps.length == 0: VerticalLayout {
-                        alignment: center;
-                        padding: 30px;
-                        spacing: 8px;
-                        Text {
-                            text: app-total == 0 ? "No apps loaded yet" : "No app matches your search";
-                            font-size: 16px;
-                            font-weight: 600;
-                            horizontal-alignment: center;
-                        }
-                        Hint {
-                            text: app-total == 0 ? "Connect your phone (wireless debugging or USB), then load its apps. They open in their own window, even while the phone stays locked." : "";
-                            horizontal-alignment: center;
+                    if apps.length == 0: Card {
+                        VerticalLayout {
+                            alignment: center;
+                            padding: 30px;
+                            spacing: 10px;
+                            Text {
+                                text: app-total == 0 ? "No apps loaded yet" : "No app matches your search";
+                                font-size: 16px;
+                                font-weight: 600;
+                                horizontal-alignment: center;
+                            }
+                            if app-total == 0: Hint {
+                                text: "Connect your phone (wireless debugging or USB), then load its apps. They open in their own window, even while the phone stays locked.";
+                                horizontal-alignment: center;
+                            }
+                            if app-total == 0: HorizontalLayout {
+                                alignment: center;
+                                ActionButton {
+                                    text: "Load apps from phone";
+                                    primary: true;
+                                    state: fb-apps.state == 1 ? 1 : 0;
+                                    busy-text: "Loading apps...";
+                                    clicked => { load-apps(); }
+                                }
+                            }
                         }
                     }
                     ListView {
                         visible: apps.length > 0;
                         for app in apps: AppItem {
                             app: app;
+                            window-height: root.height;
                             open => { open-app(app.package); }
-                            toggle-start => { toggle-app-shortcut(app.package); }
+                            action(what) => { app-action(app.package, what); }
                         }
                     }
                 }
@@ -417,7 +796,7 @@ export component MainWindow inherits Window {
             if page == 1: VerticalLayout {
                 spacing: 14px;
                 alignment: start;
-                Text { text: "Call audio"; font-size: 24px; font-weight: 600; }
+                PageTitle { text: "Call audio"; }
                 Hint { text: "Hear the phone (including WhatsApp calls) on this computer, and talk through this computer's microphone. Works with whatever speakers or headset Windows is using."; }
                 Card {
                     HorizontalLayout {
@@ -501,7 +880,7 @@ export component MainWindow inherits Window {
                     spacing: 14px;
                     alignment: start;
                     padding-right: 12px;
-                    Text { text: "Settings"; font-size: 24px; font-weight: 600; }
+                    PageTitle { text: "Settings"; }
                     Card {
                         VerticalLayout {
                             padding: 18px;
@@ -579,6 +958,34 @@ export component MainWindow inherits Window {
                         VerticalLayout {
                             padding: 18px;
                             spacing: 10px;
+                            HorizontalLayout {
+                                spacing: 10px;
+                                SectionTitle { text: "ADB Server"; vertical-alignment: center; horizontal-stretch: 1; }
+                                DangerButton {
+                                    text: fb-adb.state == 1 ? "Killing..." : fb-adb.state == 2 ? "Server killed" : "Kill server";
+                                    busy: fb-adb.state == 1;
+                                    clicked => { kill-adb-server(); }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 12px;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    Text { text: "Stop server when the launcher closes"; }
+                                    Hint { text: "Only if started by the launcher and no app windows are open"; }
+                                }
+                                Switch {
+                                    checked <=> stop-adb-on-close;
+                                    toggled => { stop-adb-on-close-changed(); }
+                                }
+                            }
+                            if fb-adb.state == 3: StatusLine { fb: fb-adb; }
+                        }
+                    }
+                    Card {
+                        VerticalLayout {
+                            padding: 18px;
+                            spacing: 10px;
                             SectionTitle { text: "Installation"; }
                             Hint { text: installed ? "Installed in " + install-location : "Running from a downloaded folder. Install it so that Start menu shortcuts keep working if you move or delete this folder (also used to update after downloading a new release)."; }
                             HorizontalLayout {
@@ -597,6 +1004,7 @@ export component MainWindow inherits Window {
                     }
                 }
             }
+        }
         }
     }
 }
