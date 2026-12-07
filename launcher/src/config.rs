@@ -40,10 +40,12 @@ impl Default for Config {
 
 impl Config {
     pub fn load() -> Self {
-        std::fs::read_to_string(config_path())
+        let mut config: Self = std::fs::read_to_string(config_path())
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        config.app_args = strip_removed_options(&config.app_args);
+        config
     }
 
     pub fn save(&self) -> std::io::Result<()> {
@@ -53,6 +55,25 @@ impl Config {
         }
         std::fs::write(path, serde_json::to_string_pretty(self).unwrap())
     }
+}
+
+/// scrcpy options of earlier builds that no longer exist (scrcpy refuses to
+/// start with them)
+const REMOVED_OPTIONS: &[&str] = &["--wake-display-only"];
+
+fn strip_removed_options(args: &str) -> String {
+    let removed = |arg: &&str| {
+        REMOVED_OPTIONS
+            .iter()
+            .any(|o| *arg == *o || arg.starts_with(&format!("{o}=")))
+    };
+    if !args.split_whitespace().any(|a| removed(&a)) {
+        return args.to_string();
+    }
+    args.split_whitespace()
+        .filter(|a| !removed(a))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn env_dir(var: &str, fallback: &str) -> PathBuf {
@@ -116,4 +137,17 @@ fn windows_scale_percent() -> u32 {
 #[cfg(not(windows))]
 fn windows_scale_percent() -> u32 {
     100
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn removed_options() {
+        assert_eq!(strip_removed_options("--no-audio"), "--no-audio");
+        assert_eq!(strip_removed_options("--no-audio --wake-display-only=device"), "--no-audio");
+        assert_eq!(strip_removed_options("--wake-display-only --max-fps=60"), "--max-fps=60");
+        assert_eq!(strip_removed_options("--wake-display-onlyx"), "--wake-display-onlyx");
+    }
 }

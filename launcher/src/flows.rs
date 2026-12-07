@@ -205,6 +205,7 @@ fn launch_connected(
                 "--keep-active".into(),
                 "--display-ime-policy=hide".into(),
             ]);
+            args.extend(split_args(&config.app_args));
         }
         Target::PhoneScreen => {
             progress("Starting...");
@@ -212,6 +213,9 @@ fn launch_connected(
                 format!("--window-title={}", config.phone_name),
                 format!("--window-width={}", g.width),
                 format!("--window-height={}", g.height),
+                // As before (when it got the app window options): the phone
+                // keeps its sound, and call audio has its own window
+                "--no-audio".into(),
             ]);
         }
     }
@@ -229,7 +233,6 @@ fn launch_connected(
             args.push(format!("--window-icon={}", icon.display()));
         }
     }
-    args.extend(split_args(&config.app_args));
 
     let mut scrcpy = Scrcpy::spawn(&target.log_name(), &args).map_err(|e| format!("Cannot start scrcpy: {e}"))?;
     loop {
