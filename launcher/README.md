@@ -5,8 +5,13 @@ release. It makes scrcpy feel closer to Phone Link, without needing the
 internet:
 
 - **Apps**: list the phone apps (with their icons) and open any of them in its
-  own window (a scrcpy virtual display). "Add to Start" creates a Start menu
-  shortcut for an app.
+  own window (a scrcpy virtual display). Each app's menu (the ⋯ button or a
+  right-click) adds it to the Start menu (a shortcut), to the favourites (shown
+  first), hides it, or force-stops it on the phone. The list can be sorted by
+  name or by when apps were last opened from this computer, and filtered to
+  show system apps or hidden apps.
+- **Phone status**: the phone's battery level and connection, in the
+  navigation pane, refreshed every minute.
 - **Seamless opening**: a window appears immediately (from the Start menu or
   the main window), with the app icon and progress, exactly where the scrcpy
   window will be. Once scrcpy shows the app, its window is placed over it and
@@ -40,8 +45,12 @@ internet:
   computer and inject the computer microphone into the phone. The phone's
   Bluetooth can be turned off during calls (and back on afterwards) so that
   calls are not routed to a headset connected to the phone.
-- **Reconnect**: restarts the adb server so that a phone paired for wireless
-  debugging is rediscovered (after a Wi-Fi change for example).
+- **Reconnect** (the refresh button next to the phone name): restarts the adb
+  server so that a phone paired for wireless debugging is rediscovered (after
+  a Wi-Fi change for example).
+- **adb server**: when the launcher closes, it stops the adb server if it
+  started it and no app window is open (can be turned off in Settings, which
+  also has a button to stop the server at once).
 - **Install to this PC**: copies the scrcpy folder to
   `%LOCALAPPDATA%\Programs\scrcpy-tapline`, so that Start menu shortcuts keep
   working (run it again from a newer release to update).

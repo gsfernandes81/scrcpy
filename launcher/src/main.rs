@@ -176,6 +176,8 @@ fn run_splash(target: flows::Target) -> Result<(), slint::PlatformError> {
     window.set_phone_name(config.phone_name.clone().into());
     match &target {
         flows::Target::App { package, name } => {
+            // For the "Recently used" order of the app list
+            config::record_opened(package);
             window.set_app_name(name.clone().into());
             window.set_initial(
                 name.chars()
@@ -322,10 +324,10 @@ enum Slot {
     Save,
     Setup,
     Install,
-    /// The Open button of an app row (by package)
+    Adb,
+    /// The Open button of an app row (by package): also shows the outcome of
+    /// the row's menu actions
     Open(String),
-    /// The Add to Start button of an app row (by package)
-    Start(String),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -364,14 +366,15 @@ fn set_feedback(ui: &MainWindow, slot: &Slot, state: FbState, text: &str) {
         Slot::Save => ui.set_fb_save(fb),
         Slot::Setup => ui.set_fb_setup(fb),
         Slot::Install => ui.set_fb_install(fb),
-        Slot::Open(package) | Slot::Start(package) => {
-            let open = matches!(slot, Slot::Open(_));
+        Slot::Adb => ui.set_fb_adb(fb),
+        Slot::Open(package) => {
             update_app_row(ui, package, |row| {
-                let button = if state == FbState::Error { 0 } else { state as i32 };
-                if open {
-                    row.open_state = button;
-                } else {
-                    row.start_state = button;
+                row.open_state = if state == FbState::Error { 0 } else { state as i32 };
+                // Button label while busy or done ("Opening..." / "Opened" if empty)
+                match state {
+                    FbState::Busy => row.busy_text = fb.text.clone(),
+                    FbState::Done => row.done_text = fb.text.clone(),
+                    _ => {}
                 }
                 // A new action on the row replaces its previous error
                 row.error = if state == FbState::Error { fb.text.clone() } else { SharedString::new() };
@@ -449,38 +452,135 @@ fn load_icon(app: &App) -> Option<Image> {
 
 fn refresh_app_list(ui: &MainWindow) {
     let search = ui.get_search().to_lowercase();
-    let show_system = ui.get_show_system();
+    let recent = config::load_recent();
     let rows: Vec<AppRow> = with_state(|s| {
         let config = s.config.clone();
         let State { apps, icons, .. } = s;
-        apps.iter()
-            .filter(|a| show_system || !a.system)
+        let mut shown: Vec<&App> = apps
+            .iter()
+            .filter(|a| config.show_system || !a.system)
+            .filter(|a| config.show_hidden || !config.hidden.contains(&a.package))
             .filter(|a| search.is_empty() || a.name.to_lowercase().contains(&search) || a.package.contains(&search))
-            .map(|a| {
-                let icon = icons
-                    .entry(a.package.clone())
-                    .or_insert_with(|| load_icon(a).unwrap_or_default())
-                    .clone();
-                AppRow {
-                    name: a.name.clone().into(),
-                    package: a.package.clone().into(),
-                    has_icon: icon.size().width > 0,
-                    initial: a
-                        .name
-                        .chars()
-                        .next()
-                        .map(|c| c.to_uppercase().to_string())
-                        .unwrap_or_default()
-                        .into(),
-                    icon,
-                    in_start: shortcuts::app_shortcut_path(&config, &a.name).exists(),
-                    ..Default::default()
-                }
-            })
-            .collect()
+            .collect();
+        shown.sort_by_cached_key(|a| a.name.to_lowercase());
+        if config.sort == "recent" {
+            // Stable: apps never opened stay in name order, after the others
+            shown.sort_by_key(|a| std::cmp::Reverse(recent.get(&a.package).copied().unwrap_or(0)));
+        }
+        let (favourites, others): (Vec<&App>, Vec<&App>) =
+            shown.into_iter().partition(|a| config.favourites.contains(&a.package));
+        let mut row = |a: &App| {
+            let icon = icons
+                .entry(a.package.clone())
+                .or_insert_with(|| load_icon(a).unwrap_or_default())
+                .clone();
+            AppRow {
+                name: a.name.clone().into(),
+                package: a.package.clone().into(),
+                has_icon: icon.size().width > 0,
+                initial: a
+                    .name
+                    .chars()
+                    .next()
+                    .map(|c| c.to_uppercase().to_string())
+                    .unwrap_or_default()
+                    .into(),
+                icon,
+                in_start: shortcuts::app_shortcut_path(&config, &a.name).exists(),
+                favourite: config.favourites.contains(&a.package),
+                hidden: config.hidden.contains(&a.package),
+                ..Default::default()
+            }
+        };
+        let header = |text: &str| AppRow {
+            header: text.into(),
+            ..Default::default()
+        };
+        let mut rows = Vec::new();
+        if !favourites.is_empty() {
+            rows.push(header("Favourites"));
+            rows.extend(favourites.into_iter().map(&mut row));
+            if !others.is_empty() {
+                rows.push(header("All apps"));
+            }
+        }
+        rows.extend(others.into_iter().map(&mut row));
+        rows
     });
     ui.set_app_total(with_state(|s| s.apps.len()) as i32);
     ui.set_apps(ModelRc::new(VecModel::from(rows)));
+}
+
+/// Add or remove a package from a list of the settings (favourites, hidden)
+fn toggle_in(list: &mut Vec<String>, package: &str) {
+    if let Some(i) = list.iter().position(|p| p == package) {
+        list.remove(i);
+    } else {
+        list.push(package.to_string());
+    }
+}
+
+fn app_action(ui: &MainWindow, package: &str, action: &str) {
+    let Some(app) = find_app(package) else { return };
+    let slot = Slot::Open(app.package.clone());
+    match action {
+        "favourite" | "hide" => {
+            let saved = with_state(|s| {
+                let list = if action == "favourite" { &mut s.config.favourites } else { &mut s.config.hidden };
+                toggle_in(list, package);
+                s.config.save()
+            });
+            refresh_app_list(ui);
+            if let Err(e) = saved {
+                set_feedback(ui, &slot, FbState::Error, &format!("Could not save the settings: {e}"));
+            }
+        }
+        "start" => {
+            let config = config();
+            let path = shortcuts::app_shortcut_path(&config, &app.name);
+            let result = if path.exists() {
+                shortcuts::remove(&path)
+            } else {
+                shortcuts::add_app(&config, &app)
+            };
+            let in_start = path.exists();
+            update_app_row(ui, package, |row| row.in_start = in_start);
+            match result {
+                Ok(_) => {
+                    let done = if in_start { "Added to Start" } else { "Removed from Start" };
+                    flash_feedback(ui, slot, FbState::Done, done, DONE_FEEDBACK);
+                }
+                Err(e) => set_feedback(ui, &slot, FbState::Error, &format!("Could not update the shortcut: {e}")),
+            }
+        }
+        "force-stop" => {
+            set_feedback(ui, &slot, FbState::Busy, "Stopping...");
+            let config = config();
+            let weak = ui.as_weak();
+            let package = package.to_string();
+            std::thread::spawn(move || {
+                let result = phone::connect(&config).and_then(|serial| phone::force_stop(&serial, &package));
+                let _ = weak.upgrade_in_event_loop(move |ui| match result {
+                    Ok(()) => flash_feedback(&ui, slot, FbState::Done, "Stopped", DONE_FEEDBACK),
+                    Err(e) => set_feedback(&ui, &slot, FbState::Error, &e),
+                });
+            });
+        }
+        _ => {}
+    }
+}
+
+/// Show the phone battery (run in the background: adb can be slow)
+fn update_battery(ui: &MainWindow) {
+    let config = config();
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let battery = phone::find_phone(&config).and_then(|serial| phone::battery(&serial));
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            ui.set_battery_level(battery.as_ref().map(|b| b.level).unwrap_or(-1));
+            ui.set_battery_charging(battery.map(|b| b.charging).unwrap_or(false));
+        });
+    });
 }
 
 fn refresh_shortcut_flags(ui: &MainWindow) {
@@ -498,6 +598,10 @@ fn load_settings_into_ui(ui: &MainWindow) {
     ui.set_set_dpi(c.dpi as i32);
     ui.set_set_app_args(c.app_args.clone().into());
     ui.set_set_call_args(c.call_args.clone().into());
+    ui.set_stop_adb_on_close(c.stop_adb_on_close);
+    ui.set_show_system(c.show_system);
+    ui.set_show_hidden(c.show_hidden);
+    ui.set_sort(if c.sort == "recent" { 1 } else { 0 });
     ui.set_bt_off(c.bluetooth_off_during_calls);
 }
 
@@ -548,6 +652,7 @@ fn refresh_phone(ui: &MainWindow, force_restart: bool) {
         |ui, info| {
             ui.set_connected(true);
             ui.set_phone_status("Connected".into());
+            update_battery(ui);
             ui.set_app_display_setup(info.app_display_setup);
             let changed = with_state(|s| {
                 let mut changed = false;
@@ -651,24 +756,35 @@ fn run_main(start_call: bool) -> Result<(), slint::PlatformError> {
             }
         }
     });
-    ui.on_toggle_app_shortcut({
+    ui.on_app_action({
         let weak = ui.as_weak();
-        move |package| {
+        move |package, action| app_action(&weak.unwrap(), &package, &action)
+    });
+    ui.on_toggle_filter({
+        let weak = ui.as_weak();
+        move |which| {
             let ui = weak.unwrap();
-            let Some(app) = find_app(&package) else { return };
-            let config = config();
-            let path = shortcuts::app_shortcut_path(&config, &app.name);
-            let result = if path.exists() {
-                shortcuts::remove(&path)
-            } else {
-                shortcuts::add_app(&config, &app)
-            };
-            update_app_row(&ui, &package, |row| row.in_start = path.exists());
-            let slot = Slot::Start(app.package.clone());
-            match result {
-                Ok(_) => flash_feedback(&ui, slot, FbState::Done, "", DONE_FEEDBACK),
-                Err(e) => set_feedback(&ui, &slot, FbState::Error, &format!("Could not update the shortcut: {e}")),
-            }
+            let _ = with_state(|s| {
+                match which.as_str() {
+                    "system" => s.config.show_system = !s.config.show_system,
+                    _ => s.config.show_hidden = !s.config.show_hidden,
+                }
+                s.config.save()
+            });
+            load_settings_into_ui(&ui);
+            refresh_app_list(&ui);
+        }
+    });
+    ui.on_set_sort({
+        let weak = ui.as_weak();
+        move |sort| {
+            let ui = weak.unwrap();
+            let _ = with_state(|s| {
+                s.config.sort = if sort == 1 { "recent" } else { "name" }.into();
+                s.config.save()
+            });
+            load_settings_into_ui(&ui);
+            refresh_app_list(&ui);
         }
     });
     ui.on_mirror_phone({
@@ -802,6 +918,40 @@ fn run_main(start_call: bool) -> Result<(), slint::PlatformError> {
         }
     });
 
+    // adb server
+    ui.on_kill_adb_server({
+        let weak = ui.as_weak();
+        move || {
+            let ui = weak.unwrap();
+            set_feedback(&ui, &Slot::Adb, FbState::Busy, "");
+            let weak = ui.as_weak();
+            std::thread::spawn(move || {
+                adb_server::kill();
+                let stopped = !adb_server::is_running();
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    if stopped {
+                        ui.set_connected(false);
+                        ui.set_phone_status("adb server stopped".into());
+                        ui.set_battery_level(-1);
+                        flash_feedback(&ui, Slot::Adb, FbState::Done, "", DONE_FEEDBACK);
+                    } else {
+                        set_feedback(&ui, &Slot::Adb, FbState::Error, "The adb server is still running");
+                    }
+                });
+            });
+        }
+    });
+    ui.on_stop_adb_on_close_changed({
+        let weak = ui.as_weak();
+        move || {
+            let value = weak.unwrap().get_stop_adb_on_close();
+            with_state(|s| {
+                s.config.stop_adb_on_close = value;
+                let _ = s.config.save();
+            });
+        }
+    });
+
     // App displays on a virtual device (with their own power state)
     ui.on_set_up_app_displays({
         let weak = ui.as_weak();
@@ -835,6 +985,19 @@ fn run_main(start_call: bool) -> Result<(), slint::PlatformError> {
                 },
                 |ui, ()| ui.set_app_display_setup(false),
             );
+        }
+    });
+
+    // Keep the battery level up to date
+    let battery_timer = slint::Timer::default();
+    battery_timer.start(slint::TimerMode::Repeated, Duration::from_secs(60), {
+        let weak = ui.as_weak();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                if ui.get_connected() {
+                    update_battery(&ui);
+                }
+            }
         }
     });
 
@@ -878,7 +1041,9 @@ fn run_main(start_call: bool) -> Result<(), slint::PlatformError> {
     if let Some(mut session) = call.lock().unwrap().take() {
         let _ = session.stop();
     }
-    adb_server::stop_if_ours();
+    if config().stop_adb_on_close {
+        adb_server::stop_if_ours();
+    }
     Ok(())
 }
 
