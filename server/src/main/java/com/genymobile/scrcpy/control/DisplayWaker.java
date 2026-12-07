@@ -1,9 +1,11 @@
 package com.genymobile.scrcpy.control;
 
 import com.genymobile.scrcpy.device.Device;
+import com.genymobile.scrcpy.device.VirtualDeviceDisplay;
 import com.genymobile.scrcpy.display.DisplayInfo;
 import com.genymobile.scrcpy.model.Size;
 import com.genymobile.scrcpy.util.Ln;
+import com.genymobile.scrcpy.wrappers.DisplayManager;
 import com.genymobile.scrcpy.wrappers.ServiceManager;
 
 import android.os.SystemClock;
@@ -89,52 +91,51 @@ public final class DisplayWaker {
     }
 
     /**
-     * Request the virtual display power on its own (without waking the main display).
+     * The display is on a virtual device: it is in the display group of the virtual device, with its own power state.
      *
-     * @return true if the virtual display is on and the main display is still off
+     * @return true if it is on while the main display is still off
      */
-    private static boolean wakeByPowerRequest(int displayId) {
-        int mainBefore = getDisplayState(0);
-        boolean result = ServiceManager.getDisplayManager().requestDisplayPowerState(displayId, Display.STATE_ON);
-        boolean on = waitDisplayOn(displayId, 2000);
-        int mainAfter = getDisplayState(0);
-        Ln.i("Power request for display " + displayId + ": result " + result + ", display " + stateName(getDisplayState(displayId))
-                + ", main display " + stateName(mainBefore) + " -> " + stateName(mainAfter));
+    private static boolean wakeVirtualDeviceDisplay(int displayId) {
+        DisplayManager dm = ServiceManager.getDisplayManager();
+        Ln.i("Virtual device display " + displayId + ": group " + dm.getDisplayGroupId(displayId) + ", " + stateName(getDisplayState(displayId))
+                + "; main display " + stateName(getDisplayState(0)));
+        boolean on = waitDisplayOn(displayId, 1000);
+        if (!on && VirtualDeviceDisplay.wakeUp()) {
+            on = waitDisplayOn(displayId, 2000);
+            Ln.i("After waking up the virtual device: display " + displayId + " " + stateName(getDisplayState(displayId))
+                    + "; main display " + stateName(getDisplayState(0)));
+        }
         if (!on) {
             return false;
         }
-        if (mainAfter == Display.STATE_ON) {
-            // The main display was woken up too: put it back to sleep, and check that the virtual display stays on
+        if (getDisplayState(0) == Display.STATE_ON) {
             Device.pressReleaseKeycode(KeyEvent.KEYCODE_SLEEP, 0, Device.INJECT_MODE_ASYNC);
             SystemClock.sleep(800);
-            Ln.i("After putting the main display to sleep: display " + displayId + " " + stateName(getDisplayState(displayId)));
-            return getDisplayState(displayId) == Display.STATE_ON;
         }
         // Check that it stays on
         SystemClock.sleep(1000);
         int state = getDisplayState(displayId);
-        Ln.i("1 second later: display " + displayId + " " + stateName(state) + ", main display " + stateName(getDisplayState(0)));
+        Ln.i("1 second later: display " + displayId + " " + stateName(state) + "; main display " + stateName(getDisplayState(0)));
         return state == Display.STATE_ON;
     }
 
     /**
      * Wake the virtual display only, if the device is asleep.
      *
-     * @param powerRequest first try to request the virtual display power on its own (experimental)
      * @return the attempt that worked (from 1), 0 if the device was already awake, -1 on failure
      */
-    public static int wake(int displayId, boolean powerRequest) {
+    public static int wake(int displayId) {
         if (Device.isScreenOn(0)) {
             Ln.i("Device awake, display " + displayId + " needs no waking");
             return 0;
         }
 
-        if (powerRequest) {
-            if (wakeByPowerRequest(displayId)) {
-                Ln.i("Woke display " + displayId + " only (power request)");
+        if (VirtualDeviceDisplay.isActive()) {
+            if (wakeVirtualDeviceDisplay(displayId)) {
+                Ln.i("Woke display " + displayId + " only (virtual device)");
                 return 1;
             }
-            Ln.i("The power request did not keep display " + displayId + " on, using hover moves");
+            Ln.i("The virtual device display " + displayId + " is not on, using hover moves");
         }
 
         DisplayInfo info = ServiceManager.getDisplayManager().getDisplayInfo(displayId);
