@@ -222,6 +222,48 @@ pub fn add_launcher(config: &Config) -> Result<(), String> {
     )
 }
 
+/// The phone was renamed: move its Start menu shortcuts to the folder of the
+/// new name, renaming those that end with the old name (" (Phone).lnk", and
+/// the launcher's "Phone.lnk"). Run `recreate` afterwards to update their
+/// descriptions.
+pub fn rename_phone(old: &Config, new: &Config) -> Result<(), String> {
+    let old_name = safe_file_name(&old.phone_name);
+    let new_name = safe_file_name(&new.phone_name);
+    let old_dir = start_menu_dir(old);
+    let new_dir = start_menu_dir(new);
+    if old_name == new_name || !old_dir.is_dir() {
+        return Ok(());
+    }
+    let err = |e: std::io::Error| format!("Could not move the Start menu shortcuts: {e}");
+    // Only the letter case changed: the folder is the same one on Windows
+    let src_dir = if old_name.to_lowercase() == new_name.to_lowercase() {
+        let tmp = old_dir.with_file_name(format!("{old_name}.renaming"));
+        std::fs::rename(&old_dir, &tmp).map_err(err)?;
+        tmp
+    } else {
+        old_dir
+    };
+    std::fs::create_dir_all(&new_dir).map_err(err)?;
+    for entry in std::fs::read_dir(&src_dir).map_err(err)?.flatten() {
+        let file = entry.file_name().to_string_lossy().into_owned();
+        let target = new_dir.join(renamed_shortcut(&file, &old_name, &new_name));
+        std::fs::rename(entry.path(), target).map_err(err)?;
+    }
+    let _ = std::fs::remove_dir(&src_dir);
+    Ok(())
+}
+
+/// The file name of a shortcut after renaming the phone
+pub fn renamed_shortcut(file: &str, old_name: &str, new_name: &str) -> String {
+    if file == format!("{old_name}.lnk") {
+        return format!("{new_name}.lnk");
+    }
+    match file.strip_suffix(&format!(" ({old_name}).lnk")) {
+        Some(base) => format!("{base} ({new_name}).lnk"),
+        None => file.to_string(),
+    }
+}
+
 pub fn remove(path: &Path) -> Result<(), String> {
     std::fs::remove_file(path).map_err(|e| e.to_string())?;
     // Remove the folder if it is now empty
@@ -281,6 +323,35 @@ mod tests {
         assert_eq!(safe_file_name("Photos & Videos"), "Photos & Videos");
         assert_eq!(safe_file_name("a/b:c*?.  "), "abc");
         assert_eq!(safe_file_name("..."), "app");
+    }
+
+    #[test]
+    fn renamed_shortcuts() {
+        assert_eq!(renamed_shortcut("WhatsApp (Phone).lnk", "Phone", "S24 Ultra"), "WhatsApp (S24 Ultra).lnk");
+        assert_eq!(renamed_shortcut("Call audio (Phone).lnk", "Phone", "S24 Ultra"), "Call audio (S24 Ultra).lnk");
+        assert_eq!(renamed_shortcut("Phone.lnk", "Phone", "S24 Ultra"), "S24 Ultra.lnk");
+        assert_eq!(renamed_shortcut("desktop.ini", "Phone", "S24 Ultra"), "desktop.ini");
+    }
+
+    #[test]
+    fn rename_phone_moves_shortcuts() {
+        let root = std::env::temp_dir().join(format!("launcher-rename-{}", std::process::id()));
+        std::env::set_var("APPDATA", &root);
+        let config = |name: &str| Config { phone_name: name.into(), ..Config::default() };
+        let (old, new, case) = (config("Phone"), config("S24 Ultra"), config("s24 ultra"));
+        std::fs::create_dir_all(start_menu_dir(&old)).unwrap();
+        for file in ["WhatsApp (Phone).lnk", "Call audio (Phone).lnk", "Phone.lnk"] {
+            std::fs::write(start_menu_dir(&old).join(file), "").unwrap();
+        }
+        rename_phone(&old, &new).unwrap();
+        assert!(!start_menu_dir(&old).exists());
+        assert!(app_shortcut_path(&new, "WhatsApp").exists());
+        assert!(call_shortcut_path(&new).exists());
+        assert!(launcher_shortcut_path(&new).exists());
+        rename_phone(&new, &case).unwrap();
+        assert!(app_shortcut_path(&case, "WhatsApp").exists());
+        assert!(launcher_shortcut_path(&case).exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

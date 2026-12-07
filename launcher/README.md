@@ -10,6 +10,8 @@ internet:
   first), hides it, or force-stops it on the phone. The list can be sorted by
   name or by when apps were last opened from this computer, and filtered to
   show system apps or hidden apps.
+- **Start menu shortcuts**: in a folder named after the phone, each named
+  "<app> (<phone name>)". Renaming the phone in the settings renames them.
 - **Phone status**: the phone's battery level and connection, in the
   navigation pane, refreshed every minute.
 - **Seamless opening**: a window appears immediately (from the Start menu or
