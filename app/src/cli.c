@@ -1058,9 +1058,10 @@ static const struct sc_option options[] = {
                 "(see --new-display).\n"
                 "Possible methods are \"hover\" (wake it with the main "
                 "display, send it mouse hover moves, then put the main "
-                "display back to sleep) and \"power\" (experimental: request "
-                "the virtual display power on its own, falling back to "
-                "\"hover\").\n"
+                "display back to sleep) and \"device\" (experimental: create "
+                "the display on a virtual device, so that it has its own "
+                "power state; requires a companion device association, "
+                "falls back to \"hover\").\n"
                 "Default is hover.",
     },
     {
@@ -3076,12 +3077,12 @@ parse_args_with_getopt(struct scrcpy_cli_args *args, int argc, char *argv[],
             case OPT_WAKE_DISPLAY_ONLY:
                 opts->wake_display_only = true;
                 if (!optarg || !strcmp(optarg, "hover")) {
-                    opts->wake_display_power = false;
-                } else if (!strcmp(optarg, "power")) {
-                    opts->wake_display_power = true;
+                    opts->wake_display_device = false;
+                } else if (!strcmp(optarg, "device")) {
+                    opts->wake_display_device = true;
                 } else {
                     LOGE("Unsupported --wake-display-only method: %s "
-                         "(expected hover or power)", optarg);
+                         "(expected hover or device)", optarg);
                     return false;
                 }
                 break;

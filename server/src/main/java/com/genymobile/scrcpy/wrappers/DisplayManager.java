@@ -168,6 +168,21 @@ public final class DisplayManager {
         }
     }
 
+    /**
+     * Return the display group of a display, or -1 if unknown.
+     */
+    public int getDisplayGroupId(int displayId) {
+        try {
+            Object displayInfo = getGetDisplayInfoMethod().invoke(manager, displayId);
+            if (displayInfo == null) {
+                return -1;
+            }
+            return displayInfo.getClass().getDeclaredField("displayGroupId").getInt(displayInfo);
+        } catch (ReflectiveOperationException e) {
+            return -1;
+        }
+    }
+
     public int[] getDisplayIds() {
         try {
             return (int[]) manager.getClass().getMethod("getDisplayIds").invoke(manager);
@@ -202,31 +217,6 @@ public final class DisplayManager {
             requestDisplayPowerMethod = manager.getClass().getMethod("requestDisplayPower", int.class, boolean.class);
         }
         return requestDisplayPowerMethod;
-    }
-
-    /**
-     * Request the power state of a single display (one of the android.view.Display.STATE_* values), using
-     * requestDisplayPower(int, int) if available (Android 16), or requestDisplayPower(int, boolean).
-     *
-     * @return the method result, or false if it could not be called
-     */
-    public boolean requestDisplayPowerState(int displayId, int state) {
-        try {
-            Method method = manager.getClass().getMethod("requestDisplayPower", int.class, int.class);
-            return (boolean) method.invoke(manager, displayId, state);
-        } catch (NoSuchMethodException e) {
-            Ln.i("requestDisplayPower(int, int) not available, trying requestDisplayPower(int, boolean)");
-        } catch (ReflectiveOperationException e) {
-            Ln.w("requestDisplayPower(int, int) failed: " + (e.getCause() != null ? e.getCause() : e));
-            return false;
-        }
-        try {
-            Method method = getRequestDisplayPowerMethod();
-            return (boolean) method.invoke(manager, displayId, state == Display.STATE_ON);
-        } catch (ReflectiveOperationException e) {
-            Ln.w("requestDisplayPower(int, boolean) failed: " + (e.getCause() != null ? e.getCause() : e));
-            return false;
-        }
     }
 
     @TargetApi(AndroidVersions.API_35_ANDROID_15)

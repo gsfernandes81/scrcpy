@@ -3,6 +3,7 @@ package com.genymobile.scrcpy.video;
 import com.genymobile.scrcpy.AndroidVersions;
 import com.genymobile.scrcpy.Options;
 import com.genymobile.scrcpy.control.PositionMapper;
+import com.genymobile.scrcpy.device.VirtualDeviceDisplay;
 import com.genymobile.scrcpy.display.DisplayInfo;
 import com.genymobile.scrcpy.display.DisplayMonitor;
 import com.genymobile.scrcpy.display.DisplayProperties;
@@ -61,6 +62,7 @@ public class NewDisplayCapture extends SurfaceCapture {
     private final boolean vdDestroyContent;
     private final boolean vdSystemDecorations;
     private final boolean flexDisplay;
+    private final boolean useVirtualDevice;
 
     private VideoConstraints videoConstraints;
 
@@ -88,6 +90,7 @@ public class NewDisplayCapture extends SurfaceCapture {
         this.vdDestroyContent = options.getVDDestroyContent();
         this.vdSystemDecorations = options.getVDSystemDecorations();
         this.flexDisplay = options.getFlexDisplay();
+        this.useVirtualDevice = options.getWakeDisplayOnly() && "device".equals(options.getWakeDisplayMethod());
     }
 
     @Override
@@ -231,8 +234,22 @@ public class NewDisplayCapture extends SurfaceCapture {
                             | VIRTUAL_DISPLAY_FLAG_DEVICE_DISPLAY_GROUP;
                 }
             }
-            VirtualDisplay vd = ServiceManager.getDisplayManager()
-                    .createNewVirtualDisplay("scrcpy", displaySize.getWidth(), displaySize.getHeight(), dpi, surface, flags);
+            VirtualDisplay vd = null;
+            if (useVirtualDevice) {
+                // In the display group of the virtual device (not in its own one)
+                int deviceFlags = flags & ~VIRTUAL_DISPLAY_FLAG_OWN_DISPLAY_GROUP;
+                int fallbackFlags = deviceFlags & ~(VIRTUAL_DISPLAY_FLAG_PUBLIC | VIRTUAL_DISPLAY_FLAG_PRESENTATION
+                        | VIRTUAL_DISPLAY_FLAG_TRUSTED | VIRTUAL_DISPLAY_FLAG_OWN_FOCUS);
+                vd = VirtualDeviceDisplay.create("scrcpy", displaySize.getWidth(), displaySize.getHeight(), dpi, surface, deviceFlags,
+                        fallbackFlags);
+                if (vd == null) {
+                    Ln.w("Creating a regular virtual display instead");
+                }
+            }
+            if (vd == null) {
+                vd = ServiceManager.getDisplayManager()
+                        .createNewVirtualDisplay("scrcpy", displaySize.getWidth(), displaySize.getHeight(), dpi, surface, flags);
+            }
             setCurrentVirtualDisplay(vd); // used for client resize
             int virtualDisplayId = vd.getDisplay().getDisplayId();
             Ln.i("New display: " + displaySize.getWidth() + "x" + displaySize.getHeight() + "/" + dpi + " (id=" + virtualDisplayId + ")");
@@ -307,6 +324,7 @@ public class NewDisplayCapture extends SurfaceCapture {
                 setCurrentVirtualDisplay(null);
             }
         }
+        VirtualDeviceDisplay.release();
     }
 
     @Override

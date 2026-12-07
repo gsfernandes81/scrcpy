@@ -445,8 +445,8 @@ execute_server(struct sc_server *server,
     }
     if (params->wake_display_only) {
         ADD_PARAM("wake_display_only=true");
-        if (params->wake_display_power) {
-            ADD_PARAM("wake_display_method=power");
+        if (params->wake_display_device) {
+            ADD_PARAM("wake_display_method=device");
         }
     }
     if (params->list & SC_OPTION_LIST_ENCODERS) {

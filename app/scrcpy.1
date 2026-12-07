@@ -722,7 +722,7 @@ Default is display.
 .BI "\-\-wake\-display\-only[=" method ]
 If the device is asleep, wake only the new virtual display (see \fB\-\-new\-display\fR).
 
-Possible methods are "hover" (wake it with the main display, send it mouse hover moves, then put the main display back to sleep) and "power" (experimental: request the virtual display power on its own, falling back to "hover").
+Possible methods are "hover" (wake it with the main display, send it mouse hover moves, then put the main display back to sleep) and "device" (experimental: create the display on a virtual device, so that it has its own power state; requires a companion device association, see the server output; falls back to "hover").
 
 Default is hover.
 
