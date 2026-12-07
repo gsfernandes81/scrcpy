@@ -6,6 +6,7 @@ import com.genymobile.scrcpy.util.Command;
 import com.genymobile.scrcpy.util.Ln;
 
 import android.annotation.TargetApi;
+import android.content.Context;
 import android.hardware.display.VirtualDisplay;
 import android.hardware.display.VirtualDisplayConfig;
 import android.os.Build;
@@ -106,8 +107,9 @@ public final class VirtualDeviceDisplay {
         Ln.w("No mContext field in " + service.getClass().getName());
     }
 
+    @TargetApi(AndroidVersions.API_34_ANDROID_14)
     private static Object createVirtualDevice(int associationId) throws ReflectiveOperationException {
-        Object vdm = FakeContext.get().getSystemService("virtualdevice");
+        Object vdm = FakeContext.get().getSystemService(Context.VIRTUAL_DEVICE_SERVICE);
         if (vdm == null) {
             Ln.w("No virtual device manager");
             return null;
