@@ -72,6 +72,7 @@ public class Options {
 
     private boolean keepActive;
     private boolean wakeDisplayOnly;
+    private String wakeDisplayMethod = "hover";
     private boolean ignoreVideoEncoderConstraints;
 
     private Orientation.Lock captureOrientationLock = Orientation.Lock.Unlocked;
@@ -280,6 +281,10 @@ public class Options {
 
     public boolean getWakeDisplayOnly() {
         return wakeDisplayOnly;
+    }
+
+    public String getWakeDisplayMethod() {
+        return wakeDisplayMethod;
     }
 
     public boolean getFlexDisplay() {
@@ -569,6 +574,9 @@ public class Options {
                     break;
                 case "wake_display_only":
                     options.wakeDisplayOnly = Boolean.parseBoolean(value);
+                    break;
+                case "wake_display_method":
+                    options.wakeDisplayMethod = value;
                     break;
                 case "ignore_video_encoder_constraints":
                     options.ignoreVideoEncoderConstraints = Boolean.parseBoolean(value);

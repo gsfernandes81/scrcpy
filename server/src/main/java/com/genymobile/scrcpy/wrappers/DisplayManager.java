@@ -204,6 +204,31 @@ public final class DisplayManager {
         return requestDisplayPowerMethod;
     }
 
+    /**
+     * Request the power state of a single display (one of the android.view.Display.STATE_* values), using
+     * requestDisplayPower(int, int) if available (Android 16), or requestDisplayPower(int, boolean).
+     *
+     * @return the method result, or false if it could not be called
+     */
+    public boolean requestDisplayPowerState(int displayId, int state) {
+        try {
+            Method method = manager.getClass().getMethod("requestDisplayPower", int.class, int.class);
+            return (boolean) method.invoke(manager, displayId, state);
+        } catch (NoSuchMethodException e) {
+            Ln.i("requestDisplayPower(int, int) not available, trying requestDisplayPower(int, boolean)");
+        } catch (ReflectiveOperationException e) {
+            Ln.w("requestDisplayPower(int, int) failed: " + (e.getCause() != null ? e.getCause() : e));
+            return false;
+        }
+        try {
+            Method method = getRequestDisplayPowerMethod();
+            return (boolean) method.invoke(manager, displayId, state == Display.STATE_ON);
+        } catch (ReflectiveOperationException e) {
+            Ln.w("requestDisplayPower(int, boolean) failed: " + (e.getCause() != null ? e.getCause() : e));
+            return false;
+        }
+    }
+
     @TargetApi(AndroidVersions.API_35_ANDROID_15)
     public boolean requestDisplayPower(int displayId, boolean on) {
         try {

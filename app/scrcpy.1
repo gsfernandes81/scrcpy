@@ -719,8 +719,12 @@ Camera mirroring requires Android 12+.
 Default is display.
 
 .TP
-.B \-\-wake\-display\-only
-If the device is asleep, wake only the new virtual display (see \fB\-\-new\-display\fR), and put the main display back to sleep.
+.BI "\-\-wake\-display\-only[=" method ]
+If the device is asleep, wake only the new virtual display (see \fB\-\-new\-display\fR).
+
+Possible methods are "hover" (wake it with the main display, send it mouse hover moves, then put the main display back to sleep) and "power" (experimental: request the virtual display power on its own, falling back to "hover").
+
+Default is hover.
 
 .TP
 .B \-w, \-\-stay-awake

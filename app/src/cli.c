@@ -1052,9 +1052,16 @@ static const struct sc_option options[] = {
     {
         .longopt_id = OPT_WAKE_DISPLAY_ONLY,
         .longopt = "wake-display-only",
+        .argdesc = "method",
+        .optional_arg = true,
         .text = "If the device is asleep, wake only the new virtual display "
-                "(see --new-display), and put the main display back to "
-                "sleep.",
+                "(see --new-display).\n"
+                "Possible methods are \"hover\" (wake it with the main "
+                "display, send it mouse hover moves, then put the main "
+                "display back to sleep) and \"power\" (experimental: request "
+                "the virtual display power on its own, falling back to "
+                "\"hover\").\n"
+                "Default is hover.",
     },
     {
         .shortopt = 'w',
@@ -3068,6 +3075,15 @@ parse_args_with_getopt(struct scrcpy_cli_args *args, int argc, char *argv[],
                 break;
             case OPT_WAKE_DISPLAY_ONLY:
                 opts->wake_display_only = true;
+                if (!optarg || !strcmp(optarg, "hover")) {
+                    opts->wake_display_power = false;
+                } else if (!strcmp(optarg, "power")) {
+                    opts->wake_display_power = true;
+                } else {
+                    LOGE("Unsupported --wake-display-only method: %s "
+                         "(expected hover or power)", optarg);
+                    return false;
+                }
                 break;
             case OPT_BACKGROUND_COLOR:
                 if (!parse_hex_color(optarg, &opts->background_color)) {

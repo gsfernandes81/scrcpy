@@ -172,6 +172,9 @@ pub fn is_locked(serial: &str) -> bool {
 pub fn parse_wake_result(log: &str) -> Option<String> {
     log.lines().find_map(|l| {
         if let Some(rest) = l.split("Woke display ").nth(1) {
+            if rest.contains("(power request)") {
+                return Some("wake app display (power request)".to_string());
+            }
             Some(match rest.split("(attempt ").nth(1).and_then(|a| a.strip_suffix(')')) {
                 Some("1") | None => "wake app display".to_string(),
                 Some(n) => format!("wake app display (attempt {n})"),
@@ -434,6 +437,11 @@ mod tests {
         assert_eq!(parse_wake_result(log).as_deref(), Some("wake app display (attempt 3)"));
         let log = "[server] WARN: Could not keep display 61 awake on its own\n";
         assert_eq!(parse_wake_result(log).as_deref(), Some("wake app display (FAILED)"));
+        let log = "[server] INFO: Woke display 79 only (power request)\n";
+        assert_eq!(
+            parse_wake_result(log).as_deref(),
+            Some("wake app display (power request)")
+        );
         assert_eq!(parse_wake_result("INFO: Renderer: direct3d"), None);
     }
 
