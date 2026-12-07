@@ -33,8 +33,10 @@ public final class VirtualDeviceDisplay {
 
     // A locally administered MAC address, to recognize our association ("scrcpy" in ASCII, 1st byte adjusted)
     public static final String ASSOCIATION_MAC = "02:63:72:63:70:79";
-    public static final String ASSOCIATE_COMMAND = "cmd companiondevice associate 0 com.android.shell --mac-address " + ASSOCIATION_MAC
-            + " --profile android.app.role.COMPANION_DEVICE_APP_STREAMING";
+    // USER_ID PACKAGE MAC_ADDRESS DEVICE_PROFILE (the help of some devices shows --mac-address and --profile options, but the arguments are
+    // read in this order)
+    public static final String ASSOCIATE_COMMAND = "cmd companiondevice associate 0 com.android.shell " + ASSOCIATION_MAC
+            + " android.app.role.COMPANION_DEVICE_APP_STREAMING";
 
     private static final int LOCK_STATE_ALWAYS_UNLOCKED = 1; // VirtualDeviceParams.LOCK_STATE_ALWAYS_UNLOCKED
 
