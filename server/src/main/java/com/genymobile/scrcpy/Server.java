@@ -12,6 +12,7 @@ import com.genymobile.scrcpy.control.Controller;
 import com.genymobile.scrcpy.device.AppIconExporter;
 import com.genymobile.scrcpy.device.DesktopConnection;
 import com.genymobile.scrcpy.device.Device;
+import com.genymobile.scrcpy.device.ProjectionIndicator;
 import com.genymobile.scrcpy.device.Streamer;
 import com.genymobile.scrcpy.model.ConfigurationException;
 import com.genymobile.scrcpy.model.NewDisplay;
@@ -250,6 +251,13 @@ public final class Server {
         Ln.initLogLevel(options.getLogLevel());
 
         Ln.i("Device: [" + Build.MANUFACTURER + "] " + Build.BRAND + " " + Build.MODEL + " (Android " + Build.VERSION.RELEASE + ")");
+
+        if (options.getProjectionIndicator()) {
+            // Used by Glassway: the phone's screen sharing indicator while app windows are open
+            Workarounds.apply();
+            ProjectionIndicator.run();
+            return;
+        }
 
         if (options.getExportAppIcons() != null) {
             // Used by the Windows launcher to create Start menu shortcuts

@@ -361,20 +361,29 @@ pub fn cached_apps() -> Vec<App> {
         .unwrap_or_default()
 }
 
+/// The version of the bundled scrcpy (scrcpy-server refuses another one)
+fn scrcpy_version() -> Result<String, String> {
+    let output = run(&procs::scrcpy_exe(), &[s("--version")]).map_err(|e| format!("Cannot run scrcpy: {e}"))?;
+    parse_scrcpy_version(&output.text).ok_or_else(|| "Cannot get the scrcpy version".into())
+}
+
+fn push_server(serial: &str, remote: &str) -> Result<(), String> {
+    let server = procs::server_path();
+    let push = adb_s(serial, &["push", &server.to_string_lossy(), remote]);
+    if !push.contains("pushed") {
+        return Err(format!("Cannot push scrcpy-server: {}", push.trim()));
+    }
+    Ok(())
+}
+
 /// Export the list of launchable apps with their icons, using scrcpy-server
 /// (export_app_icons option of this fork)
 pub fn export_apps(serial: &str) -> Result<Vec<App>, String> {
     const REMOTE_JAR: &str = "/data/local/tmp/glassway.jar";
     const REMOTE_DIR: &str = "/data/local/tmp/glassway-apps";
 
-    let version_output = run(&procs::scrcpy_exe(), &[s("--version")]).map_err(|e| format!("Cannot run scrcpy: {e}"))?;
-    let version = parse_scrcpy_version(&version_output.text).ok_or("Cannot get the scrcpy version")?;
-
-    let server = procs::server_path();
-    let push = adb_s(serial, &["push", &server.to_string_lossy(), REMOTE_JAR]);
-    if !push.contains("pushed") {
-        return Err(format!("Cannot push scrcpy-server: {}", push.trim()));
-    }
+    let version = scrcpy_version()?;
+    push_server(serial, REMOTE_JAR)?;
     let command = format!(
         "rm -rf {REMOTE_DIR}; CLASSPATH={REMOTE_JAR} app_process / com.genymobile.scrcpy.Server {version} \
          export_app_icons={REMOTE_DIR}"
@@ -395,6 +404,25 @@ pub fn export_apps(serial: &str) -> Result<Vec<App>, String> {
     let _ = std::fs::remove_dir_all(&cache);
     std::fs::rename(&pulled, &cache).map_err(|e| e.to_string())?;
     Ok(cached_apps())
+}
+
+/// Start the phone indicator helper (projection_indicator option of this
+/// fork's scrcpy-server), which holds a screen capture session on the phone
+/// until its stdin closes. It prints "[server] INFO: projection_indicator:
+/// started" (then "stopped", "paused (...)"), errors go to `log`.
+pub fn start_indicator(serial: &str, log: &Path) -> Result<std::process::Child, String> {
+    const REMOTE_JAR: &str = "/data/local/tmp/glassway-indicator.jar";
+    let version = scrcpy_version()?;
+    push_server(serial, REMOTE_JAR)?;
+    let command =
+        format!("CLASSPATH={REMOTE_JAR} app_process / com.genymobile.scrcpy.Server {version} projection_indicator=true");
+    let args = [s("-s"), s(serial), s("shell"), command];
+    procs::spawn_piped(&procs::adb_exe(), &args, log).map_err(|e| format!("Cannot run adb: {e}"))
+}
+
+/// The state in an output line of the phone indicator helper
+pub fn parse_indicator_line(line: &str) -> Option<&str> {
+    line.split_once("projection_indicator: ").map(|(_, state)| state.trim())
 }
 
 #[derive(Clone, Debug, PartialEq)]
