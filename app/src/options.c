@@ -125,6 +125,7 @@ const struct scrcpy_options scrcpy_options_default = {
     .vd_system_decorations = true,
     .camera_torch = false,
     .keep_active = false,
+    .wake_display_only = false,
     .flex_display = false,
     .ignore_video_encoder_constraints = false,
     .update_terminal_title = true,

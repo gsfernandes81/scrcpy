@@ -111,6 +111,7 @@ enum {
     OPT_MIN_SIZE_ALIGNMENT,
     OPT_NO_WINDOW_ASPECT_RATIO_LOCK,
     OPT_KEEP_ACTIVE,
+    OPT_WAKE_DISPLAY_ONLY,
     OPT_BACKGROUND_COLOR,
     OPT_RENDER_FIT,
     OPT_IGNORE_VIDEO_ENCODER_CONSTRAINTS,
@@ -1047,6 +1048,13 @@ static const struct sc_option options[] = {
         .text = "Select the video source (display or camera).\n"
                 "Camera mirroring requires Android 12+.\n"
                 "Default is display.",
+    },
+    {
+        .longopt_id = OPT_WAKE_DISPLAY_ONLY,
+        .longopt = "wake-display-only",
+        .text = "If the device is asleep, wake only the new virtual display "
+                "(see --new-display), and put the main display back to "
+                "sleep.",
     },
     {
         .shortopt = 'w',
@@ -3058,6 +3066,9 @@ parse_args_with_getopt(struct scrcpy_cli_args *args, int argc, char *argv[],
             case OPT_KEEP_ACTIVE:
                 opts->keep_active = true;
                 break;
+            case OPT_WAKE_DISPLAY_ONLY:
+                opts->wake_display_only = true;
+                break;
             case OPT_BACKGROUND_COLOR:
                 if (!parse_hex_color(optarg, &opts->background_color)) {
                     return false;
@@ -3428,6 +3439,12 @@ parse_args_with_getopt(struct scrcpy_cli_args *args, int argc, char *argv[],
         return false;
     }
 
+    if (opts->wake_display_only && !opts->new_display) {
+        LOGE("--wake-display-only can only be applied to displays created "
+             "with --new-display");
+        return false;
+    }
+
     if (opts->flex_display) {
         if (opts->video_source != SC_VIDEO_SOURCE_DISPLAY
                 || !opts->new_display) {
@@ -3607,6 +3624,10 @@ parse_args_with_getopt(struct scrcpy_cli_args *args, int argc, char *argv[],
         }
         if (opts->keep_active) {
             LOGE("Cannot keep device active if control is disabled");
+            return false;
+        }
+        if (opts->wake_display_only) {
+            LOGE("Cannot wake the display if control is disabled");
             return false;
         }
     }

@@ -71,6 +71,7 @@ public class Options {
     private boolean flexDisplay;
 
     private boolean keepActive;
+    private boolean wakeDisplayOnly;
     private boolean ignoreVideoEncoderConstraints;
 
     private Orientation.Lock captureOrientationLock = Orientation.Lock.Unlocked;
@@ -275,6 +276,10 @@ public class Options {
 
     public boolean getKeepActive() {
         return keepActive;
+    }
+
+    public boolean getWakeDisplayOnly() {
+        return wakeDisplayOnly;
     }
 
     public boolean getFlexDisplay() {
@@ -561,6 +566,9 @@ public class Options {
                     break;
                 case "keep_active":
                     options.keepActive = Boolean.parseBoolean(value);
+                    break;
+                case "wake_display_only":
+                    options.wakeDisplayOnly = Boolean.parseBoolean(value);
                     break;
                 case "ignore_video_encoder_constraints":
                     options.ignoreVideoEncoderConstraints = Boolean.parseBoolean(value);

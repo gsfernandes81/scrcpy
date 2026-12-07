@@ -35,6 +35,7 @@ import android.view.MotionEvent;
 import java.io.File;
 import java.io.IOException;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -94,6 +95,9 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
     private final boolean clipboardAutosync;
     private final boolean powerOn;
     private final boolean keepActive;
+    private final boolean wakeDisplayOnly;
+    private Thread wakeThread;
+    private final CountDownLatch appStarted = new CountDownLatch(1);
 
     private final KeyCharacterMap charMap = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD);
 
@@ -125,6 +129,7 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
             this.clipboardAutosync = false;
             this.powerOn = false;
             this.keepActive = false;
+            this.wakeDisplayOnly = false;
             return;
         }
 
@@ -133,6 +138,7 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
         this.clipboardAutosync = options.getClipboardAutosync();
         this.powerOn = options.getPowerOn();
         this.keepActive = options.getKeepActive();
+        this.wakeDisplayOnly = options.getWakeDisplayOnly();
         initPointers();
         sender = new DeviceMessageSender(controlChannel);
 
@@ -270,10 +276,38 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
         keepActiveThread.start();
     }
 
+    private void startWakeThread() {
+        wakeThread = new Thread(() -> {
+            try {
+                // Wait for the new virtual display
+                DisplayData data = waitDisplayData(10000);
+                if (data == null) {
+                    Ln.w("No virtual display to wake");
+                    return;
+                }
+                // Input events reach a window: if an app is started, wait for it (for at most 5 seconds)
+                if (appStarted.await(5, TimeUnit.SECONDS)) {
+                    Thread.sleep(300);
+                }
+                DisplayWaker.wake(data.virtualDisplayId);
+            } catch (InterruptedException e) {
+                // ignore
+            } catch (Throwable e) {
+                Ln.e("Wake display error", e);
+            }
+        });
+        wakeThread.setName("wake-display");
+        wakeThread.setDaemon(true);
+        wakeThread.start();
+    }
+
     @Override
     public void start(TerminationListener listener) {
         if (keepActive) {
             startKeepActiveThread();
+        }
+        if (wakeDisplayOnly && supportsInputEvents) {
+            startWakeThread();
         }
 
         thread = new Thread(() -> {
@@ -299,6 +333,9 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
     public void stop() {
         if (keepActiveThread != null) {
             keepActiveThread.interrupt();
+        }
+        if (wakeThread != null) {
+            wakeThread.interrupt();
         }
         if (thread != null) {
             thread.interrupt();
@@ -768,7 +805,13 @@ public class Controller implements AsyncProcessor, VirtualDisplayListener {
         }
 
         // Listing and selecting the app may take a lot of time
-        startAppExecutor.submit(() -> startApp(name));
+        startAppExecutor.submit(() -> {
+            try {
+                startApp(name);
+            } finally {
+                appStarted.countDown();
+            }
+        });
     }
 
     private void startApp(String name) {

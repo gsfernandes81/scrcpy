@@ -400,7 +400,11 @@ fn launch_connected(
                 format!("--start-app={package}"),
             ]);
             if open_locked {
-                // Keep the app display awake (it has its own screen timeout)
+                // The display is created while the phone is asleep: it gets
+                // no input until it is woken up. Wake it up (scrcpy puts the
+                // main display back to sleep) and keep it awake (it has its
+                // own screen timeout)
+                args.push("--wake-display-only".into());
                 args.push("--keep-active".into());
             }
         }
@@ -449,27 +453,19 @@ fn launch_connected(
     on_window(scrcpy.child.id());
 
     if open_locked {
-        // The display was created while the phone was asleep: it does not get
-        // input until it is woken up
-        let deadline = Instant::now() + Duration::from_secs(2);
-        let id = loop {
+        // Record how the waking (done by scrcpy on the phone) went
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let step = loop {
             let log = std::fs::read_to_string(&scrcpy.log).unwrap_or_default();
-            match phone::parse_new_display_id(&log) {
-                Some(id) => break Some(id),
-                None if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
-                None => break None,
+            if let Some(step) = phone::parse_wake_result(&log) {
+                break step;
             }
+            if Instant::now() >= deadline || scrcpy.has_exited() {
+                break "wake app display (no result)".to_string();
+            }
+            std::thread::sleep(Duration::from_millis(100));
         };
-        if let Some(id) = id {
-            let step = match phone::wake_display_only(serial, id) {
-                Some(1) => "wake app display".to_string(),
-                Some(n) => format!("wake app display (attempt {n})"),
-                None => "wake app display (FAILED)".to_string(),
-            };
-            timing.step(&step);
-        } else {
-            timing.step("app display id not found");
-        }
+        timing.step(&step);
     }
     Ok(())
 }

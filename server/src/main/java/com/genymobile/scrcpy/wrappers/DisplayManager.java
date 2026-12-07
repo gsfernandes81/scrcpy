@@ -152,6 +152,22 @@ public final class DisplayManager {
         }
     }
 
+    /**
+     * Return the power state of a display (one of the android.view.Display.STATE_* values), or -1 if unknown.
+     */
+    public int getDisplayState(int displayId) {
+        try {
+            Object displayInfo = getGetDisplayInfoMethod().invoke(manager, displayId);
+            if (displayInfo == null) {
+                return -1;
+            }
+            return displayInfo.getClass().getDeclaredField("state").getInt(displayInfo);
+        } catch (ReflectiveOperationException e) {
+            Ln.e("Could not get the display state", e);
+            return -1;
+        }
+    }
+
     public int[] getDisplayIds() {
         try {
             return (int[]) manager.getClass().getMethod("getDisplayIds").invoke(manager);

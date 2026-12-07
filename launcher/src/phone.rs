@@ -294,86 +294,23 @@ pub fn enter_pin(serial: &str, pin: &str) -> PinResult {
     PinResult::Rejected
 }
 
-/// Power state of a display ("ON", "OFF", "DOZE_SUSPEND"...), from the
-/// `mBaseDisplayInfo` lines of `dumpsys display`
-pub fn parse_display_state(dump: &str, display_id: u32) -> Option<String> {
-    let id = format!("displayId {display_id},");
-    let line = dump
-        .lines()
-        .find(|l| l.contains("mBaseDisplayInfo=") && l.contains(&id))?;
-    let rest = &line[line.find(", state ")? + 8..];
-    let state: String = rest
-        .chars()
-        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-        .collect();
-    (!state.is_empty()).then_some(state)
-}
-
-fn display_state(serial: &str, display_id: u32) -> Option<String> {
-    parse_display_state(
-        &adb_s(serial, &["shell", "dumpsys display | grep mBaseDisplayInfo="]),
-        display_id,
-    )
-}
-
-fn wait_display_on(serial: &str, display_id: u32, timeout: Duration) -> bool {
-    let deadline = std::time::Instant::now() + timeout;
-    loop {
-        if display_state(serial, display_id).as_deref() == Some("ON") {
-            return true;
+/// The result of waking the app display only (scrcpy --wake-display-only),
+/// from the scrcpy output, as a timing step
+pub fn parse_wake_result(log: &str) -> Option<String> {
+    log.lines().find_map(|l| {
+        if let Some(rest) = l.split("Woke display ").nth(1) {
+            Some(match rest.split("(attempt ").nth(1).and_then(|a| a.strip_suffix(')')) {
+                Some("1") | None => "wake app display".to_string(),
+                Some(n) => format!("wake app display (attempt {n})"),
+            })
+        } else if l.contains("Could not keep display") {
+            Some("wake app display (FAILED)".to_string())
+        } else if l.contains("needs no waking") {
+            Some("wake app display (phone was awake)".to_string())
+        } else {
+            None
         }
-        if std::time::Instant::now() >= deadline {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-}
-
-/// Wake up an app display created while the phone was asleep (it gets no
-/// input until then), and put the main display back to sleep. Waking it up
-/// wakes the main display too, and putting the main display back to sleep
-/// puts the app display back to sleep as well, unless it got some pointer
-/// input while awake (key presses do not count). So once it is on, send it a
-/// pointer event that apps ignore, then put the main display to sleep, and
-/// check that the app display stays on (retrying otherwise). Returns the
-/// attempt that worked, if any.
-pub fn wake_display_only(serial: &str, display_id: u32) -> Option<usize> {
-    let d = display_id;
-    // A scroll of zero, and a touch down cancelled right away (not a tap)
-    let scroll = format!("input mouse -d {d} scroll 10 10");
-    let touch =
-        format!("input touchscreen -d {d} motionevent DOWN 10 10; input touchscreen -d {d} motionevent CANCEL 10 10");
-    let attempts = [
-        (300, scroll.clone(), 150),
-        (300, touch.clone(), 150),
-        (1000, format!("{scroll}; {touch}"), 1000),
-    ];
-    for (attempt, (before_ms, activity, after_ms)) in attempts.into_iter().enumerate() {
-        let wake = format!("input -d {d} keyevent KEYCODE_WAKEUP");
-        adb_s(serial, &["shell", &wake]);
-        wait_display_on(serial, display_id, Duration::from_secs(5));
-        std::thread::sleep(Duration::from_millis(before_ms));
-        adb_s(serial, &["shell", &activity]);
-        std::thread::sleep(Duration::from_millis(after_ms));
-        adb_s(serial, &["shell", "input", "keyevent", "KEYCODE_SLEEP"]);
-        std::thread::sleep(Duration::from_millis(800));
-        if display_state(serial, display_id).as_deref() == Some("ON") {
-            return Some(attempt + 1);
-        }
-    }
-    None
-}
-
-/// Parse the virtual display id from the scrcpy output
-/// ("New display: 2000x1250/240 (id=61)")
-pub fn parse_new_display_id(log: &str) -> Option<u32> {
-    let line = log.lines().find(|l| l.contains("New display:"))?;
-    let rest = &line[line.find("(id=")? + 4..];
-    rest.chars()
-        .take_while(char::is_ascii_digit)
-        .collect::<String>()
-        .parse()
-        .ok()
+    })
 }
 
 /// Lock the phone. KEYCODE_SLEEP rather than KEYCODE_POWER: it does nothing
@@ -629,19 +566,15 @@ mod tests {
     }
 
     #[test]
-    fn display_state() {
-        let dump = "    mBaseDisplayInfo=DisplayInfo{\"Built-in Screen\", displayId 0, displayGroupId 0, rotation 0, state OFF, committedState OFF, type INTERNAL}\n\
-                    \x20   mBaseDisplayInfo=DisplayInfo{\"scrcpy\", displayId 65, displayGroupId 0, FLAG_PRESENTATION, rotation 0, state DOZE_SUSPEND, committedState UNKNOWN, type VIRTUAL}\n";
-        assert_eq!(parse_display_state(dump, 65).as_deref(), Some("DOZE_SUSPEND"));
-        assert_eq!(parse_display_state(dump, 0).as_deref(), Some("OFF"));
-        assert_eq!(parse_display_state(dump, 6), None);
-    }
-
-    #[test]
-    fn new_display_id() {
-        let log = "scrcpy 5.0.1\n[server] INFO: New display: 2000x1250/240 (id=61)\nINFO: Renderer: direct3d\n";
-        assert_eq!(parse_new_display_id(log), Some(61));
-        assert_eq!(parse_new_display_id("INFO: Renderer: direct3d"), None);
+    fn wake_result() {
+        let log =
+            "[server] INFO: New display: 2000x1250/240 (id=61)\n[server] INFO: Woke display 61 only (attempt 1)\n";
+        assert_eq!(parse_wake_result(log).as_deref(), Some("wake app display"));
+        let log = "[server] INFO: Woke display 61 only (attempt 3)\n";
+        assert_eq!(parse_wake_result(log).as_deref(), Some("wake app display (attempt 3)"));
+        let log = "[server] WARN: Could not keep display 61 awake on its own\n";
+        assert_eq!(parse_wake_result(log).as_deref(), Some("wake app display (FAILED)"));
+        assert_eq!(parse_wake_result("INFO: Renderer: direct3d"), None);
     }
 
     #[test]
