@@ -67,7 +67,7 @@ fn classify_serial(serial: &str) -> Transport {
     Transport::Secure
 }
 
-/// Only encrypted connections are used (the phone PIN may be sent over it)
+/// Only encrypted connections are used (USB, wireless debugging)
 fn is_secure(serial: &str) -> bool {
     match classify_serial(serial) {
         Transport::Secure => true,
@@ -167,133 +167,6 @@ pub fn is_locked(serial: &str) -> bool {
     .any(|p| window.contains(p))
 }
 
-/// Turn the screen on and bring up the PIN/password entry
-pub fn show_unlock_prompt(serial: &str) {
-    adb_s(serial, &["shell", "input", "keyevent", "KEYCODE_WAKEUP"]);
-    adb_s(serial, &["shell", "wm", "dismiss-keyguard"]);
-}
-
-/// Quote for the device shell
-fn shell_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "'\\''"))
-}
-
-fn window_name(line: &str) -> Option<String> {
-    let inner = line.split_once("Window{")?.1;
-    let inner = inner.split('}').next()?;
-    // "<hash> u0 <name>"
-    let name = inner.split_whitespace().skip(2).collect::<Vec<_>>().join(" ");
-    (!name.is_empty()).then_some(name)
-}
-
-/// Name of the window that has the focus on the main display (from
-/// `dumpsys window displays`, which has one section per display: app windows
-/// on scrcpy virtual displays have their own focus), e.g. "NotificationShade"
-/// for the lock screen
-pub fn parse_focused_window(output: &str) -> Option<String> {
-    let mut display: Option<u32> = None;
-    let mut first = None;
-    for line in output.lines() {
-        if let Some(pos) = line.find("mDisplayId=") {
-            display = line[pos + 11..]
-                .chars()
-                .take_while(char::is_ascii_digit)
-                .collect::<String>()
-                .parse()
-                .ok();
-        } else if line.trim_start().starts_with("mCurrentFocus=") {
-            let name = window_name(line);
-            if display == Some(0) {
-                return name;
-            }
-            if first.is_none() {
-                first = Some(name);
-            }
-        }
-    }
-    first.flatten()
-}
-
-/// Whether a focused window is the lock screen (keyguard/bouncer)
-pub fn is_lock_screen_window(name: &str) -> bool {
-    ["NotificationShade", "Keyguard", "Bouncer", "StatusBar"]
-        .iter()
-        .any(|w| name.contains(w))
-}
-
-fn focused_window(serial: &str) -> Option<String> {
-    parse_focused_window(&adb_s(
-        serial,
-        &[
-            "shell",
-            "dumpsys window displays | grep -E 'mDisplayId=|mCurrentFocus='",
-        ],
-    ))
-}
-
-/// Wait (at most `timeout`) until the lock screen has the focus
-fn wait_lock_screen(serial: &str, timeout: Duration) -> Result<(), String> {
-    let deadline = std::time::Instant::now() + timeout;
-    loop {
-        let focus = focused_window(serial).unwrap_or_default();
-        if is_lock_screen_window(&focus) {
-            return Ok(());
-        }
-        if std::time::Instant::now() >= deadline {
-            return Err(focus);
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-}
-
-pub enum PinResult {
-    Unlocked,
-    /// The PIN was typed but the phone is still locked
-    Rejected,
-    /// Something else than the lock screen is in front (the camera for
-    /// example): the PIN was not typed
-    NotOnLockScreen(String),
-}
-
-/// Type the PIN/password into the lock screen. The connection is encrypted
-/// (see is_secure()).
-///
-/// The PIN is only typed if the lock screen has the focus, so that it never
-/// ends up in another app.
-pub fn enter_pin(serial: &str, pin: &str) -> PinResult {
-    show_unlock_prompt(serial);
-    if wait_lock_screen(serial, Duration::from_secs(2)).is_err() {
-        // Something over the lock screen (like the camera opened from the lock
-        // screen): Home goes back to the lock screen
-        adb_s(serial, &["shell", "input", "keyevent", "KEYCODE_HOME"]);
-        show_unlock_prompt(serial);
-        if let Err(focus) = wait_lock_screen(serial, Duration::from_millis(1500)) {
-            return PinResult::NotOnLockScreen(focus);
-        }
-    }
-    if !is_locked(serial) {
-        return PinResult::Unlocked;
-    }
-    // Let the PIN/password entry appear
-    std::thread::sleep(Duration::from_millis(300));
-    // "input text" types "%s" as a space
-    let command = format!("input text {}", shell_quote(&pin.replace(' ', "%s")));
-    adb_s(serial, &["shell", &command]);
-    std::thread::sleep(Duration::from_millis(250));
-    if !is_locked(serial) {
-        return PinResult::Unlocked;
-    }
-    // PIN entries without auto-confirm need OK
-    adb_s(serial, &["shell", "input", "keyevent", "KEYCODE_ENTER"]);
-    for _ in 0..20 {
-        std::thread::sleep(Duration::from_millis(150));
-        if !is_locked(serial) {
-            return PinResult::Unlocked;
-        }
-    }
-    PinResult::Rejected
-}
-
 /// The result of waking the app display only (scrcpy --wake-display-only),
 /// from the scrcpy output, as a timing step
 pub fn parse_wake_result(log: &str) -> Option<String> {
@@ -311,13 +184,6 @@ pub fn parse_wake_result(log: &str) -> Option<String> {
             None
         }
     })
-}
-
-/// Lock the phone. KEYCODE_SLEEP rather than KEYCODE_POWER: it does nothing
-/// if the phone is already asleep, and two of them in a row are not a double
-/// press of the power button (which opens the camera on many phones).
-pub fn lock(serial: &str) {
-    adb_s(serial, &["shell", "input", "keyevent", "KEYCODE_SLEEP"]);
 }
 
 pub fn bluetooth_enabled(serial: &str) -> Option<bool> {
@@ -560,12 +426,6 @@ mod tests {
     }
 
     #[test]
-    fn quoting() {
-        assert_eq!(shell_quote("1234"), "'1234'");
-        assert_eq!(shell_quote("it's"), "'it'\\''s'");
-    }
-
-    #[test]
     fn wake_result() {
         let log =
             "[server] INFO: New display: 2000x1250/240 (id=61)\n[server] INFO: Woke display 61 only (attempt 1)\n";
@@ -575,22 +435,6 @@ mod tests {
         let log = "[server] WARN: Could not keep display 61 awake on its own\n";
         assert_eq!(parse_wake_result(log).as_deref(), Some("wake app display (FAILED)"));
         assert_eq!(parse_wake_result("INFO: Renderer: direct3d"), None);
-    }
-
-    #[test]
-    fn focus() {
-        let out = "  mCurrentFocus=Window{4f2a1b3 u0 NotificationShade}\n";
-        assert_eq!(parse_focused_window(out).as_deref(), Some("NotificationShade"));
-        assert!(is_lock_screen_window("NotificationShade"));
-        let out = "  mCurrentFocus=Window{9c1 u0 com.sec.android.app.camera/com.sec.android.app.camera.Camera}";
-        let name = parse_focused_window(out).unwrap();
-        assert_eq!(name, "com.sec.android.app.camera/com.sec.android.app.camera.Camera");
-        assert!(!is_lock_screen_window(&name));
-        assert_eq!(parse_focused_window("mCurrentFocus=null"), None);
-        // Main display, whatever the order
-        let out = "Display: mDisplayId=12 rootTasks=[]\n  mCurrentFocus=Window{1 u0 com.whatsapp/com.whatsapp.Main}\n\
-                   Display: mDisplayId=0 rootTasks=[]\n  mCurrentFocus=Window{2 u0 NotificationShade}\n";
-        assert_eq!(parse_focused_window(out).as_deref(), Some("NotificationShade"));
     }
 
     #[test]

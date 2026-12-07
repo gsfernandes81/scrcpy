@@ -158,15 +158,9 @@ export component MainWindow inherits Window {
     in-out property <int> set-dpi: 160;
     in-out property <string> set-app-args;
     in-out property <string> set-call-args;
-    in-out property <bool> set-relock: true;
-    in-out property <bool> set-open-locked: true;
-    in-out property <bool> set-hello-locked: true;
     in property <bool> installed;
     in property <string> install-location;
     in property <bool> launcher-shortcut-exists;
-    in property <bool> pin-saved;
-    in-out property <string> set-pin;
-    in-out property <bool> hello-for-pin: true;
 
     callback refresh-phone();
     callback load-apps();
@@ -182,9 +176,6 @@ export component MainWindow inherits Window {
     callback save-settings();
     callback install();
     callback toggle-launcher-shortcut();
-    callback save-pin();
-    callback forget-pin();
-    callback hello-changed();
 
     HorizontalLayout {
         // Sidebar
@@ -381,10 +372,7 @@ export component MainWindow inherits Window {
                             SectionTitle { text: "Phone"; }
                             Text { text: "Name (Start menu folder and window titles)"; }
                             LineEdit { text <=> set-phone-name; }
-                            CheckBox { text: "Open apps without unlocking the phone (experimental)"; checked <=> set-open-locked; }
-                            Hint { text: "Only the app window is woken up: the phone stays locked. Otherwise the phone is unlocked with its PIN to open an app."; }
-                            if set-open-locked: CheckBox { text: "Ask for Windows Hello before opening an app while the phone is locked"; checked <=> set-hello-locked; }
-                            CheckBox { text: "Lock the phone again after unlocking it to open an app"; checked <=> set-relock; }
+                            Hint { text: "Apps open in their own window while the phone stays locked (only the app window is woken up). The phone screen window shows the lock screen if the phone is locked: unlock it there."; }
                         }
                     }
                     Card {
@@ -407,55 +395,6 @@ export component MainWindow inherits Window {
                     HorizontalLayout {
                         alignment: start;
                         Button { text: "Save"; primary: true; clicked => { save-settings(); } }
-                    }
-                    Card {
-                        VerticalLayout {
-                            padding: 18px;
-                            spacing: 10px;
-                            SectionTitle { text: "Phone PIN"; }
-                            Hint {
-                                text: "Used to unlock the phone when you open an app while it is locked. It is typed into the phone's lock screen over the encrypted connection (wireless debugging or USB). Saved PINs are kept in the Windows Credential Manager: protected from other Windows users, but readable by programs running as you, hence the Windows Hello check.";
-                            }
-                            HorizontalLayout {
-                                spacing: 8px;
-                                Image {
-                                    source: @image-url("icons/lock.svg");
-                                    width: 16px;
-                                    height: 16px;
-                                    y: (parent.height - self.height) / 2;
-                                    colorize: pin-saved ? #2ea043 : Palette.foreground.transparentize(0.4);
-                                }
-                                Text {
-                                    text: pin-saved ? "A PIN is saved for this phone" : "No PIN saved: it is asked when needed";
-                                    vertical-alignment: center;
-                                    horizontal-stretch: 1;
-                                }
-                                if pin-saved: Button { text: "Forget"; clicked => { forget-pin(); } }
-                            }
-                            HorizontalLayout {
-                                spacing: 10px;
-                                LineEdit {
-                                    text <=> set-pin;
-                                    input-type: password;
-                                    placeholder-text: pin-saved ? "New PIN or password" : "PIN or password";
-                                    horizontal-stretch: 1;
-                                    accepted => { save-pin(); }
-                                }
-                                Button { text: "Save PIN"; enabled: set-pin != ""; clicked => { save-pin(); } }
-                            }
-                            HorizontalLayout {
-                                spacing: 12px;
-                                VerticalLayout {
-                                    horizontal-stretch: 1;
-                                    Text { text: "Ask for Windows Hello before using the saved PIN"; font-weight: 600; }
-                                    Hint { text: "Fingerprint, face or Windows PIN, so that only you can unlock the phone from this computer."; }
-                                }
-                                Switch {
-                                    checked <=> hello-for-pin;
-                                    toggled => { hello-changed(); }
-                                }
-                            }
-                        }
                     }
                     Card {
                         VerticalLayout {
@@ -499,7 +438,7 @@ export component MainWindow inherits Window {
 }
 
 // Shown immediately when opening an app, at the size and position of the
-// app window, then replaced by the scrcpy window. Also asks for the phone PIN.
+// app window, then replaced by the scrcpy window.
 export component SplashWindow inherits Window {
     title: app-name + " (" + phone-name + ")";
     icon: has-icon ? app-icon : @image-url("../../app/data/scrcpy.png");
@@ -509,19 +448,11 @@ export component SplashWindow inherits Window {
     in property <image> app-icon;
     in property <bool> has-icon;
     in property <string> initial;
-    // "progress", "pin" or "error"
+    // "progress" or "error"
     in property <string> state: "progress";
     in property <string> message: "Connecting...";
-    in property <string> pin-error;
-    in-out property <string> pin;
-    in-out property <bool> remember: true;
-    callback submit-pin();
     callback cancel();
     callback retry();
-    forward-focus: pin-input;
-    public function focus-pin() {
-        pin-input.focus();
-    }
 
     VerticalLayout {
         alignment: center;
@@ -580,48 +511,6 @@ export component SplashWindow inherits Window {
                 spacing: 8px;
                 Button { text: "Close"; clicked => { cancel(); } }
                 Button { text: "Try again"; primary: true; clicked => { retry(); } }
-            }
-        }
-
-        HorizontalLayout {
-            alignment: center;
-            // the PIN input must exist for forward-focus, hide it when unused
-            VerticalLayout {
-                visible: state == "pin";
-                width: state == "pin" ? 340px : 0px;
-                height: state == "pin" ? self.preferred-height : 0px;
-                spacing: 12px;
-                HorizontalLayout {
-                    alignment: center;
-                    spacing: 8px;
-                    Image {
-                        source: @image-url("icons/lock.svg");
-                        width: 18px;
-                        height: 18px;
-                        y: (parent.height - self.height) / 2;
-                        colorize: Palette.accent-background;
-                    }
-                    Text { text: phone-name + " is locked"; font-size: 15px; font-weight: 600; }
-                }
-                if pin-error != "": Text {
-                    text: pin-error;
-                    color: #d1242f;
-                    wrap: word-wrap;
-                    horizontal-alignment: center;
-                }
-                pin-input := LineEdit {
-                    text <=> pin;
-                    input-type: password;
-                    placeholder-text: "PIN or password";
-                    accepted => { submit-pin(); }
-                }
-                CheckBox { text: "Remember on this computer"; checked <=> remember; }
-                HorizontalLayout {
-                    alignment: end;
-                    spacing: 8px;
-                    Button { text: "Cancel"; clicked => { cancel(); } }
-                    Button { text: "Unlock"; primary: true; enabled: pin != ""; clicked => { submit-pin(); } }
-                }
             }
         }
     }

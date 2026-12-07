@@ -12,13 +12,6 @@ pub struct Config {
     pub dpi: u32,
     /// Extra scrcpy arguments for app windows
     pub app_args: String,
-    /// Lock the phone again after it was unlocked to open an app
-    pub relock_after_unlock: bool,
-    /// Open apps without unlocking a locked phone (only their window is woken
-    /// up, the phone stays locked)
-    pub open_locked_without_unlocking: bool,
-    /// Require Windows Hello to open an app while the phone is locked
-    pub hello_for_locked_apps: bool,
     /// Computer microphone injected into the phone during calls
     pub mic_source: String,
     /// Extra scrcpy arguments for call audio
@@ -26,8 +19,6 @@ pub struct Config {
     /// Turn the phone Bluetooth off during calls (so that the call is not
     /// routed to a headset connected to the phone), restored afterwards
     pub bluetooth_off_during_calls: bool,
-    /// Require Windows Hello before using the saved phone PIN
-    pub hello_for_saved_pin: bool,
     /// Version of the Start menu shortcuts (recreated when it changes)
     pub shortcuts_version: u32,
 }
@@ -39,13 +30,9 @@ impl Default for Config {
             device_id: String::new(),
             dpi: default_dpi(),
             app_args: "--no-audio".into(),
-            relock_after_unlock: true,
-            open_locked_without_unlocking: true,
-            hello_for_locked_apps: true,
             mic_source: String::new(),
             call_args: "--no-video --audio-source=playback".into(),
             bluetooth_off_during_calls: true,
-            hello_for_saved_pin: true,
             shortcuts_version: 0,
         }
     }

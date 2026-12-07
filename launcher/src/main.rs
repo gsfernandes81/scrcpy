@@ -5,7 +5,6 @@ mod config;
 mod flows;
 mod phone;
 mod procs;
-mod secret;
 mod shortcuts;
 
 use config::Config;
@@ -16,7 +15,6 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -54,7 +52,7 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 }
 
-/// Native handle of a shown window (to attach the Windows Hello prompt)
+/// Native handle of a shown window
 fn hwnd_of(window: &slint::Window) -> Option<isize> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let handle = window.window_handle();
@@ -62,17 +60,6 @@ fn hwnd_of(window: &slint::Window) -> Option<isize> {
     match raw {
         RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
         _ => None,
-    }
-}
-
-thread_local! {
-    /// Where to send the PIN typed in the splash window
-    static PIN_TX: RefCell<Option<Sender<Option<flows::PinAnswer>>>> = const { RefCell::new(None) };
-}
-
-fn send_pin(answer: Option<flows::PinAnswer>) {
-    if let Some(tx) = PIN_TX.with(|cell| cell.borrow_mut().take()) {
-        let _ = tx.send(answer);
     }
 }
 
@@ -111,14 +98,12 @@ struct Splash {
     worker: RefCell<Option<std::thread::JoinHandle<()>>>,
 }
 
-/// Do the work in the background: connect, unlock (PIN asked in the splash),
-/// start scrcpy, then hand over to the scrcpy window
+/// Do the work in the background: connect, start scrcpy, then hand over to the scrcpy window
 fn start_splash_worker(splash: &Rc<Splash>) {
     let window = &splash.window;
     window.set_state("progress".into());
     window.set_message("Connecting...".into());
     let weak = window.as_weak();
-    let hwnd = hwnd_of(window.window());
     let geometry = splash.geometry;
     let config = splash.config.clone();
     let target = match &splash.target {
@@ -141,20 +126,6 @@ fn start_splash_worker(splash: &Rc<Splash>) {
                 });
             }
         };
-        let ask = {
-            let weak = weak.clone();
-            move |error: Option<String>| {
-                let (tx, rx) = std::sync::mpsc::channel();
-                weak.upgrade_in_event_loop(move |w| {
-                    PIN_TX.with(|cell| *cell.borrow_mut() = Some(tx));
-                    w.set_pin_error(error.unwrap_or_default().into());
-                    w.set_state("pin".into());
-                    w.invoke_focus_pin();
-                })
-                .ok()?;
-                rx.recv().ok().flatten()
-            }
-        };
         let on_window = {
             let weak = weak.clone();
             move |pid: u32| {
@@ -166,8 +137,7 @@ fn start_splash_worker(splash: &Rc<Splash>) {
                 });
             }
         };
-        let unlocker = flows::Unlocker { ask_pin: &ask, hwnd };
-        let result = flows::launch(&config, &target, geometry, &unlocker, &on_window, &progress, &cancel);
+        let result = flows::launch(&config, &target, geometry, &on_window, &progress, &cancel);
         let _ = weak.upgrade_in_event_loop(move |w| match result {
             Err(e) if !e.is_empty() => {
                 w.set_state("error".into());
@@ -250,7 +220,6 @@ fn run_splash(target: flows::Target) -> Result<(), slint::PlatformError> {
         let cancel = splash.cancel.clone();
         move || {
             cancel.store(true, Ordering::Relaxed);
-            send_pin(None);
             let _ = slint::quit_event_loop();
         }
     };
@@ -263,23 +232,6 @@ fn run_splash(target: flows::Target) -> Result<(), slint::PlatformError> {
         move || {
             cancel_all();
             slint::CloseRequestResponse::HideWindow
-        }
-    });
-    splash.window.on_submit_pin({
-        let weak = splash.window.as_weak();
-        move || {
-            let w = weak.unwrap();
-            let pin = w.get_pin().to_string();
-            if pin.is_empty() {
-                return;
-            }
-            w.set_pin("".into());
-            w.set_state("progress".into());
-            w.set_message("Unlocking...".into());
-            send_pin(Some(flows::PinAnswer {
-                pin,
-                remember: w.get_remember(),
-            }));
         }
     });
     splash.window.on_retry({
@@ -443,12 +395,7 @@ fn load_settings_into_ui(ui: &MainWindow) {
     ui.set_set_dpi(c.dpi as i32);
     ui.set_set_app_args(c.app_args.clone().into());
     ui.set_set_call_args(c.call_args.clone().into());
-    ui.set_set_relock(c.relock_after_unlock);
-    ui.set_set_open_locked(c.open_locked_without_unlocking);
-    ui.set_set_hello_locked(c.hello_for_locked_apps);
     ui.set_bt_off(c.bluetooth_off_during_calls);
-    ui.set_hello_for_pin(c.hello_for_saved_pin);
-    ui.set_pin_saved(secret::has_pin(&c.device_id));
 }
 
 fn update_mics(ui: &MainWindow, mut mics: Vec<Mic>) {
@@ -700,9 +647,6 @@ fn run_main(start_call: bool) -> Result<(), slint::PlatformError> {
                 s.config.dpi = ui.get_set_dpi().max(80) as u32;
                 s.config.app_args = ui.get_set_app_args().to_string();
                 s.config.call_args = ui.get_set_call_args().to_string();
-                s.config.relock_after_unlock = ui.get_set_relock();
-                s.config.open_locked_without_unlocking = ui.get_set_open_locked();
-                s.config.hello_for_locked_apps = ui.get_set_hello_locked();
             });
             match with_state(|s| s.config.save()) {
                 Ok(()) => set_message(&ui, "Settings saved", false),
@@ -742,43 +686,6 @@ fn run_main(start_call: bool) -> Result<(), slint::PlatformError> {
                 set_message(&ui, &format!("Could not update the shortcut: {e}"), true);
             }
             refresh_shortcut_flags(&ui);
-        }
-    });
-
-    // Phone PIN
-    ui.on_save_pin({
-        let weak = ui.as_weak();
-        move || {
-            let ui = weak.unwrap();
-            let pin = ui.get_set_pin().to_string();
-            ui.set_set_pin("".into());
-            if pin.is_empty() {
-                return;
-            }
-            match secret::save_pin(&config().device_id, &pin) {
-                Ok(()) => set_message(&ui, "PIN saved (it is checked the next time it is used)", false),
-                Err(e) => set_message(&ui, &e, true),
-            }
-            load_settings_into_ui(&ui);
-        }
-    });
-    ui.on_forget_pin({
-        let weak = ui.as_weak();
-        move || {
-            let ui = weak.unwrap();
-            secret::forget_pin(&config().device_id);
-            set_message(&ui, "Saved PIN removed", false);
-            load_settings_into_ui(&ui);
-        }
-    });
-    ui.on_hello_changed({
-        let weak = ui.as_weak();
-        move || {
-            let value = weak.unwrap().get_hello_for_pin();
-            with_state(|s| {
-                s.config.hello_for_saved_pin = value;
-                let _ = s.config.save();
-            });
         }
     });
 
