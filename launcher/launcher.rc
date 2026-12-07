@@ -1,4 +1,4 @@
 #include <winuser.h>
 
-0 ICON "../app/data/icon.ico"
+1 ICON "assets/glassway.ico"
 1 RT_MANIFEST "launcher.manifest"

@@ -46,8 +46,8 @@ impl Target {
     /// so that each app gets its own taskbar button with its icon
     pub fn app_user_model_id(&self) -> String {
         match self {
-            Target::App { package, .. } => format!("ScrcpyLauncher.App.{package}"),
-            Target::PhoneScreen => "ScrcpyLauncher.PhoneScreen".into(),
+            Target::App { package, .. } => format!("Glassway.App.{package}"),
+            Target::PhoneScreen => "Glassway.PhoneScreen".into(),
         }
     }
 

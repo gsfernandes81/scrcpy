@@ -29,8 +29,10 @@ pub struct Config {
     pub sort: String,
     pub show_system: bool,
     pub show_hidden: bool,
-    /// Stop the adb server when the launcher closes (if it started it)
+    /// Stop the adb server when Glassway exits (if it started it)
     pub stop_adb_on_close: bool,
+    /// Start in the tray when signing in to Windows
+    pub start_with_windows: bool,
 }
 
 impl Default for Config {
@@ -50,6 +52,7 @@ impl Default for Config {
             show_system: false,
             show_hidden: false,
             stop_adb_on_close: true,
+            start_with_windows: true,
         }
     }
 }
@@ -101,11 +104,11 @@ fn env_dir(var: &str, fallback: &str) -> PathBuf {
     })
 }
 
+pub const APP_NAME: &str = "Glassway";
+
 /// Settings (roaming)
 pub fn config_path() -> PathBuf {
-    env_dir("APPDATA", ".config")
-        .join("scrcpy-launcher")
-        .join("config.json")
+    env_dir("APPDATA", ".config").join(APP_NAME).join("config.json")
 }
 
 /// When each app was last opened from this computer (package: Unix time),
@@ -134,14 +137,54 @@ pub fn record_opened(package: &str) {
 
 /// Cache (app list and icons) and logs
 pub fn data_dir() -> PathBuf {
-    env_dir("LOCALAPPDATA", ".local/share").join("scrcpy-launcher")
+    env_dir("LOCALAPPDATA", ".local/share").join(APP_NAME)
 }
 
 /// Where "Install to this PC" copies the scrcpy folder
 pub fn install_dir() -> PathBuf {
-    env_dir("LOCALAPPDATA", ".local/share")
-        .join("Programs")
-        .join("scrcpy-tapline")
+    env_dir("LOCALAPPDATA", ".local/share").join("Programs").join(APP_NAME)
+}
+
+/// Before the launcher was named Glassway, its folders were named
+/// scrcpy-launcher (settings and data) and scrcpy-tapline (installed copy).
+/// Move the settings and data to the new folders, and delete the old
+/// installed copy once Glassway is installed and the old copy isn't running.
+pub fn migrate_old_folders() {
+    let move_dir = |old: PathBuf, new: PathBuf| {
+        if !new.exists() && old.is_dir() {
+            if let Some(parent) = new.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if std::fs::rename(&old, &new).is_err() {
+                // In use (an old version running): copy what can be copied
+                copy_dir_lossy(&old, &new);
+            }
+        }
+    };
+    move_dir(env_dir("APPDATA", ".config").join("scrcpy-launcher"), config_path().parent().unwrap().to_path_buf());
+    move_dir(env_dir("LOCALAPPDATA", ".local/share").join("scrcpy-launcher"), data_dir());
+
+    let old_install = env_dir("LOCALAPPDATA", ".local/share").join("Programs").join("scrcpy-tapline");
+    if old_install.is_dir() && install_dir().is_dir() {
+        // A folder can only be renamed when none of its programs is running
+        let removing = old_install.with_file_name("scrcpy-tapline.removing");
+        if std::fs::rename(&old_install, &removing).is_ok() {
+            let _ = std::fs::remove_dir_all(&removing);
+        }
+    }
+}
+
+fn copy_dir_lossy(src: &std::path::Path, dst: &std::path::Path) {
+    let _ = std::fs::create_dir_all(dst);
+    let Ok(entries) = std::fs::read_dir(src) else { return };
+    for entry in entries.flatten() {
+        let to = dst.join(entry.file_name());
+        if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            copy_dir_lossy(&entry.path(), &to);
+        } else {
+            let _ = std::fs::copy(entry.path(), to);
+        }
+    }
 }
 
 /// Android draws 1 dp = 1 px at 160 dpi: scale it like Windows scales the UI

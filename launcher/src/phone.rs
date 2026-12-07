@@ -364,8 +364,8 @@ pub fn cached_apps() -> Vec<App> {
 /// Export the list of launchable apps with their icons, using scrcpy-server
 /// (export_app_icons option of this fork)
 pub fn export_apps(serial: &str) -> Result<Vec<App>, String> {
-    const REMOTE_JAR: &str = "/data/local/tmp/scrcpy-launcher.jar";
-    const REMOTE_DIR: &str = "/data/local/tmp/scrcpy-launcher-apps";
+    const REMOTE_JAR: &str = "/data/local/tmp/glassway.jar";
+    const REMOTE_DIR: &str = "/data/local/tmp/glassway-apps";
 
     let version_output = run(&procs::scrcpy_exe(), &[s("--version")]).map_err(|e| format!("Cannot run scrcpy: {e}"))?;
     let version = parse_scrcpy_version(&version_output.text).ok_or("Cannot get the scrcpy version")?;
@@ -387,7 +387,7 @@ pub fn export_apps(serial: &str) -> Result<Vec<App>, String> {
     adb_s(serial, &["pull", REMOTE_DIR, &local_parent.to_string_lossy()]);
     adb_s(serial, &["shell", &format!("rm -rf {REMOTE_DIR} {REMOTE_JAR}")]);
 
-    let pulled = local_parent.join("scrcpy-launcher-apps");
+    let pulled = local_parent.join("glassway-apps");
     if !pulled.join("apps.tsv").exists() {
         return Err(format!("Could not list the phone apps:\n{}", output.trim()));
     }

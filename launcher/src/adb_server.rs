@@ -79,7 +79,7 @@ fn parse_process_names(text: &str) -> Vec<String> {
 /// Whether nothing but this process uses the adb server
 fn unused(processes: &[String]) -> bool {
     let count = |name: &str| processes.iter().filter(|p| *p == name).count();
-    count("scrcpy") == 0 && count("scrcpy-launcher") <= 1
+    count("scrcpy") == 0 && count("glassway") <= 1
 }
 
 /// Stop the adb server now (Settings: Kill server)
@@ -112,12 +112,12 @@ mod tests {
     #[test]
     fn process_names() {
         let tasklist = "\"System Idle Process\",\"0\",\"Services\",\"0\",\"8 K\"\r\n\
-                        \"scrcpy-launcher.exe\",\"4242\",\"Console\",\"1\",\"20,000 K\"\r\n\
+                        \"glassway.exe\",\"4242\",\"Console\",\"1\",\"20,000 K\"\r\n\
                         \"adb.exe\",\"77\",\"Console\",\"1\",\"9,000 K\"\r\n";
         let names = parse_process_names(tasklist);
-        assert_eq!(names, vec!["system idle process", "scrcpy-launcher", "adb"]);
+        assert_eq!(names, vec!["system idle process", "glassway", "adb"]);
         assert!(unused(&names));
-        assert!(!unused(&parse_process_names("init\nscrcpy\nscrcpy-launcher\n")));
-        assert!(!unused(&parse_process_names("SCRCPY-LAUNCHER.EXE\nscrcpy-launcher.exe\n")));
+        assert!(!unused(&parse_process_names("init\nscrcpy\nglassway\n")));
+        assert!(!unused(&parse_process_names("GLASSWAY.EXE\nglassway.exe\n")));
     }
 }

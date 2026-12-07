@@ -1,8 +1,8 @@
 [package]
-name = "scrcpy-launcher"
+name = "glassway"
 version = "0.1.0"
 edition = "2021"
-description = "Windows launcher for scrcpy: open phone apps from the Start menu, unlock prompt, call audio"
+description = "Glassway: open phone apps in their own windows on Windows (scrcpy), call audio, tray app"
 license = "Apache-2.0"
 publish = false
 
@@ -13,8 +13,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging", "Win32_System_Registry", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging", "Win32_Security", "Win32_System_Registry", "Win32_System_Threading"] }
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Storage_EnhancedStorage", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem"] }
+tray-icon = { version = "0.28", default-features = false }
 
 [build-dependencies]
 slint-build = "1.19"

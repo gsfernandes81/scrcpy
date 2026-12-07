@@ -7,8 +7,9 @@ name: Windows release (client audio)
 # - push of a tag (v*): creates a release named after the tag
 # - push to a claude/* branch: builds and tests only (no release)
 #
-# The zip also contains scrcpy-launcher.exe (launcher/), a GUI to open phone
-# apps from the Start menu and to toggle call audio.
+# The zip also contains glassway.exe (launcher/), Glassway: a tray app to open
+# phone apps in their own windows (Start menu shortcuts) and to toggle call
+# audio.
 #
 # This is the only workflow of the fork: upstream's multi-platform release
 # workflow (release.yml) was removed.
@@ -39,11 +40,11 @@ jobs:
           short="${GITHUB_SHA::7}"
           if [[ "$GITHUB_REF_TYPE" == tag ]]
           then
-              echo "version=$GITHUB_REF_NAME-tapline" >> "$GITHUB_OUTPUT"
+              echo "version=$GITHUB_REF_NAME-glassway" >> "$GITHUB_OUTPUT"
               echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
               echo "rolling=false" >> "$GITHUB_OUTPUT"
           else
-              echo "version=tapline-$(date -u +%Y%m%d)-$short" >> "$GITHUB_OUTPUT"
+              echo "version=glassway-$(date -u +%Y%m%d)-$short" >> "$GITHUB_OUTPUT"
               echo "tag=latest" >> "$GITHUB_OUTPUT"
               echo "rolling=true" >> "$GITHUB_OUTPUT"
           fi
@@ -141,8 +142,8 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: scrcpy-launcher
-          path: launcher/target/x86_64-pc-windows-gnu/release/scrcpy-launcher.exe
+          name: glassway
+          path: launcher/target/x86_64-pc-windows-gnu/release/glassway.exe
 
   release:
     needs:
@@ -179,7 +180,7 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: scrcpy-launcher
+          name: glassway
           path: release/work/build-win64/dist/
 
       - name: Package
@@ -202,8 +203,8 @@ jobs:
               gh release create "$TAG" "$zip" release/output/SHA256SUMS \
                   --target "$GITHUB_SHA" --prerelease \
                   --title "Latest Windows build ($VERSION)" \
-                  --notes "Built from $GITHUB_SHA. Includes client audio (--client-audio-source) and scrcpy-launcher.exe (open phone apps from the Start menu, call audio)."
+                  --notes "Built from $GITHUB_SHA. Includes client audio (--client-audio-source) and Glassway (glassway.exe: open phone apps in their own windows from the Start menu or the tray, call audio)."
           else
               gh release create "$TAG" "$zip" release/output/SHA256SUMS \
-                  --title "$TAG (tapline)" --generate-notes
+                  --title "$TAG (Glassway)" --generate-notes
           fi
