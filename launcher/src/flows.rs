@@ -118,9 +118,10 @@ impl Timing {
 /// Open a scrcpy window for a phone app (in its own virtual display) or for
 /// the phone screen.
 ///
-/// The phone is never unlocked: apps open on their own display even while the
-/// phone is locked (if it is asleep, only that display is woken up), and the
-/// phone screen shows the lock screen, to unlock in the window.
+/// The phone is never unlocked: apps open on their own display, on a virtual
+/// device with its own power state, so they work while the phone sleeps or is
+/// locked (without the setup, only their display is woken up), and the phone
+/// screen shows the lock screen, to unlock in the window.
 ///
 /// The window is opened at `geometry`, and its position and size are saved
 /// when it is closed. `on_window` is called with the scrcpy process id as soon
@@ -134,8 +135,9 @@ pub fn launch(
     cancel: &AtomicBool,
 ) -> Result<(), String> {
     let mut timing = Timing::new();
-    // One launch at a time: waking an app display puts the main display to
-    // sleep, which would put another app display being woken back to sleep
+    // One launch at a time: waking an app display without the virtual device
+    // setup puts the main display to sleep, which would put another app
+    // display being woken back to sleep
     let (_turn, waited) = LaunchTurn::wait(progress, cancel)?;
     if waited {
         timing.step("wait for other launch");
@@ -176,10 +178,6 @@ fn launch_connected(
     cancel: &AtomicBool,
     timing: &mut Timing,
 ) -> Result<(), String> {
-    // An app display created while the phone is locked (and maybe asleep)
-    // must be woken up on its own and kept awake
-    let open_locked = matches!(target, Target::App { .. }) && phone::is_locked(serial);
-    timing.step("lock check");
     if cancel.load(Ordering::Relaxed) {
         return Err(CANCELLED.into());
     }
@@ -197,14 +195,16 @@ fn launch_connected(
                 "--no-vd-system-decorations".into(),
                 format!("--start-app={package}"),
             ]);
-            if open_locked {
-                // The display is created while the phone is asleep: it gets
-                // no input until it is woken up. Wake it up (scrcpy puts the
-                // main display back to sleep) and keep it awake (it has its
-                // own screen timeout)
-                args.push("--wake-display-only".into());
-                args.push("--keep-active".into());
-            }
+            // On a virtual device, the app display has its own power state:
+            // it works while the phone sleeps or is locked, without waking it
+            // (otherwise scrcpy falls back to waking it alone), and it is kept
+            // awake while its window is open. The phone keyboard is not
+            // shown on it (typing comes from the computer).
+            args.extend([
+                "--virtual-device".into(),
+                "--keep-active".into(),
+                "--display-ime-policy=hide".into(),
+            ]);
         }
         Target::PhoneScreen => {
             progress("Starting...");
@@ -250,8 +250,8 @@ fn launch_connected(
     timing.step("scrcpy window");
     on_window(scrcpy.child.id());
 
-    if open_locked {
-        // Record how the waking (done by scrcpy on the phone) went
+    if matches!(target, Target::App { .. }) {
+        // Record how the app display was made usable (by scrcpy on the phone)
         let deadline = Instant::now() + Duration::from_secs(20);
         let step = loop {
             let log = std::fs::read_to_string(&scrcpy.log).unwrap_or_default();
@@ -259,7 +259,7 @@ fn launch_connected(
                 break step;
             }
             if Instant::now() >= deadline || scrcpy.has_exited() {
-                break "wake app display (no result)".to_string();
+                break "app display (no result)".to_string();
             }
             std::thread::sleep(Duration::from_millis(100));
         };

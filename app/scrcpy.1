@@ -719,12 +719,14 @@ Camera mirroring requires Android 12+.
 Default is display.
 
 .TP
-.BI "\-\-wake\-display\-only[=" method ]
-If the device is asleep, wake only the new virtual display (see \fB\-\-new\-display\fR).
+.B \-\-virtual\-device
+Create the new display (see \fB\-\-new\-display\fR) on an Android virtual device, so that it has its own power state: it stays on and usable while the device sleeps or is locked, without waking it (Android 14+).
 
-Possible methods are "hover" (wake it with the main display, send it mouse hover moves, then put the main display back to sleep) and "device" (experimental: create the display on a virtual device, so that it has its own power state; requires a companion device association, see the server output; falls back to "hover").
+This requires a companion device association, created once with:
 
-Default is hover.
+    adb shell cmd companiondevice associate 0 com.android.shell 02:63:72:63:70:79 android.app.role.COMPANION_DEVICE_APP_STREAMING
+
+Otherwise, a regular display is created and, if the device is asleep, woken alone: the device is woken up, the display gets a few mouse hover moves (so that it stays on), and the device is put back to sleep.
 
 .TP
 .B \-w, \-\-stay-awake

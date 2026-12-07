@@ -90,7 +90,7 @@ public class NewDisplayCapture extends SurfaceCapture {
         this.vdDestroyContent = options.getVDDestroyContent();
         this.vdSystemDecorations = options.getVDSystemDecorations();
         this.flexDisplay = options.getFlexDisplay();
-        this.useVirtualDevice = options.getWakeDisplayOnly() && "device".equals(options.getWakeDisplayMethod());
+        this.useVirtualDevice = options.getVirtualDevice();
     }
 
     @Override

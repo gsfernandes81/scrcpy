@@ -135,6 +135,7 @@ export component MainWindow inherits Window {
     in property <string> phone-status: "Not connected";
     in property <bool> connected;
     in property <bool> busy;
+    in property <bool> app-display-setup;
     in property <string> message;
     in property <bool> message-is-error;
     in-out property <int> page: 0;
@@ -175,6 +176,8 @@ export component MainWindow inherits Window {
     callback refresh-mics();
     callback save-settings();
     callback install();
+    callback set-up-app-displays();
+    callback remove-app-display-setup();
     callback toggle-launcher-shortcut();
 
     HorizontalLayout {
@@ -372,7 +375,7 @@ export component MainWindow inherits Window {
                             SectionTitle { text: "Phone"; }
                             Text { text: "Name (Start menu folder and window titles)"; }
                             LineEdit { text <=> set-phone-name; }
-                            Hint { text: "Apps open in their own window while the phone stays locked (only the app window is woken up). The phone screen window shows the lock screen if the phone is locked: unlock it there."; }
+                            Hint { text: "The phone is never unlocked by the launcher. Apps open in their own window while the phone stays locked. The phone screen window shows the lock screen if the phone is locked: unlock it there."; }
                         }
                     }
                     Card {
@@ -395,6 +398,35 @@ export component MainWindow inherits Window {
                     HorizontalLayout {
                         alignment: start;
                         Button { text: "Save"; primary: true; clicked => { save-settings(); } }
+                    }
+                    Card {
+                        VerticalLayout {
+                            padding: 18px;
+                            spacing: 10px;
+                            SectionTitle { text: "App windows while the phone sleeps"; }
+                            Hint {
+                                text: "Once set up, each app window gets its own virtual screen on the phone (an Android virtual device), with its own power state: apps work while the phone sleeps and stays locked, without waking it. Without it, opening an app while the phone sleeps briefly lights the phone screen. Setting up registers a companion device for adb on the phone (once).";
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text {
+                                    text: !connected ? "Connect the phone to check" : app-display-setup ? "Set up on this phone" : "Not set up on this phone";
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+                                if connected && !app-display-setup: Button {
+                                    text: "Set up";
+                                    primary: true;
+                                    enabled: !busy;
+                                    clicked => { set-up-app-displays(); }
+                                }
+                                if connected && app-display-setup: Button {
+                                    text: "Remove";
+                                    enabled: !busy;
+                                    clicked => { remove-app-display-setup(); }
+                                }
+                            }
+                        }
                     }
                     Card {
                         VerticalLayout {

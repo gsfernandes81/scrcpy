@@ -111,7 +111,7 @@ enum {
     OPT_MIN_SIZE_ALIGNMENT,
     OPT_NO_WINDOW_ASPECT_RATIO_LOCK,
     OPT_KEEP_ACTIVE,
-    OPT_WAKE_DISPLAY_ONLY,
+    OPT_VIRTUAL_DEVICE,
     OPT_BACKGROUND_COLOR,
     OPT_RENDER_FIT,
     OPT_IGNORE_VIDEO_ENCODER_CONSTRAINTS,
@@ -1050,19 +1050,21 @@ static const struct sc_option options[] = {
                 "Default is display.",
     },
     {
-        .longopt_id = OPT_WAKE_DISPLAY_ONLY,
-        .longopt = "wake-display-only",
-        .argdesc = "method",
-        .optional_arg = true,
-        .text = "If the device is asleep, wake only the new virtual display "
-                "(see --new-display).\n"
-                "Possible methods are \"hover\" (wake it with the main "
-                "display, send it mouse hover moves, then put the main "
-                "display back to sleep) and \"device\" (experimental: create "
-                "the display on a virtual device, so that it has its own "
-                "power state; requires a companion device association, "
-                "falls back to \"hover\").\n"
-                "Default is hover.",
+        .longopt_id = OPT_VIRTUAL_DEVICE,
+        .longopt = "virtual-device",
+        .text = "Create the new display (see --new-display) on an Android "
+                "virtual device, so that it has its own power state: it stays "
+                "on and usable while the device sleeps or is locked, without "
+                "waking it (Android 14+).\n"
+                "This requires a companion device association, created once "
+                "with:\n"
+                "    adb shell cmd companiondevice associate 0 "
+                "com.android.shell 02:63:72:63:70:79 "
+                "android.app.role.COMPANION_DEVICE_APP_STREAMING\n"
+                "Otherwise, a regular display is created and, if the device is "
+                "asleep, woken alone: the device is woken up, the display gets "
+                "a few mouse hover moves (so that it stays on), and the device "
+                "is put back to sleep.",
     },
     {
         .shortopt = 'w',
@@ -3074,17 +3076,8 @@ parse_args_with_getopt(struct scrcpy_cli_args *args, int argc, char *argv[],
             case OPT_KEEP_ACTIVE:
                 opts->keep_active = true;
                 break;
-            case OPT_WAKE_DISPLAY_ONLY:
-                opts->wake_display_only = true;
-                if (!optarg || !strcmp(optarg, "hover")) {
-                    opts->wake_display_device = false;
-                } else if (!strcmp(optarg, "device")) {
-                    opts->wake_display_device = true;
-                } else {
-                    LOGE("Unsupported --wake-display-only method: %s "
-                         "(expected hover or device)", optarg);
-                    return false;
-                }
+            case OPT_VIRTUAL_DEVICE:
+                opts->virtual_device = true;
                 break;
             case OPT_BACKGROUND_COLOR:
                 if (!parse_hex_color(optarg, &opts->background_color)) {
@@ -3456,9 +3449,9 @@ parse_args_with_getopt(struct scrcpy_cli_args *args, int argc, char *argv[],
         return false;
     }
 
-    if (opts->wake_display_only && !opts->new_display) {
-        LOGE("--wake-display-only can only be applied to displays created "
-             "with --new-display");
+    if (opts->virtual_device && !opts->new_display) {
+        LOGE("--virtual-device can only be applied to displays created with "
+             "--new-display");
         return false;
     }
 
@@ -3641,10 +3634,6 @@ parse_args_with_getopt(struct scrcpy_cli_args *args, int argc, char *argv[],
         }
         if (opts->keep_active) {
             LOGE("Cannot keep device active if control is disabled");
-            return false;
-        }
-        if (opts->wake_display_only) {
-            LOGE("Cannot wake the display if control is disabled");
             return false;
         }
     }

@@ -27,7 +27,7 @@ import java.util.regex.Pattern;
  * Creating a virtual device requires the CREATE_VIRTUAL_DEVICE permission (held by the shell) and a companion device association of the
  * calling package (com.android.shell), created once with {@link #ASSOCIATE_COMMAND}.
  * <p>
- * Experimental: every step is logged, and null is returned on failure (so that a regular virtual display is created instead).
+ * On failure, the reason is logged and null is returned (so that a regular virtual display is created instead).
  */
 public final class VirtualDeviceDisplay {
 
@@ -122,6 +122,14 @@ public final class VirtualDeviceDisplay {
         Class<?> builderClass = Class.forName("android.companion.virtual.VirtualDeviceParams$Builder");
         Object builder = builderClass.getConstructor().newInstance();
         builderClass.getMethod("setLockState", int.class).invoke(builder, LOCK_STATE_ALWAYS_UNLOCKED);
+        try {
+            // Share the clipboard of the default device (synchronized with the computer), rather than a clipboard of its own
+            int policyType = paramsClass.getField("POLICY_TYPE_CLIPBOARD").getInt(null);
+            int policy = paramsClass.getField("DEVICE_POLICY_CUSTOM").getInt(null);
+            builderClass.getMethod("setDevicePolicy", int.class, int.class).invoke(builder, policyType, policy);
+        } catch (ReflectiveOperationException e) {
+            Ln.w("Could not share the clipboard with the virtual device: " + cause(e));
+        }
         try {
             builderClass.getMethod("setName", String.class).invoke(builder, "scrcpy");
         } catch (NoSuchMethodException e) {
