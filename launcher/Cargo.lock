@@ -3543,7 +3543,6 @@ dependencies = [
  "slint",
  "slint-build",
  "windows",
- "windows-future",
  "windows-sys 0.61.2",
 ]
 

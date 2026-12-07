@@ -3,154 +3,11 @@
 use crate::config::Config;
 use crate::phone::{self, split_args};
 use crate::procs::Scrcpy;
-use crate::secret;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// Error returned when the user cancelled (no message to show)
 pub const CANCELLED: &str = "";
-
-/// Maximum number of PIN attempts in one go (Android adds delays after a few
-/// wrong attempts, and some phones can be set to wipe after too many)
-const MAX_ATTEMPTS: u32 = 3;
-
-pub struct PinAnswer {
-    pub pin: String,
-    pub remember: bool,
-}
-
-/// Ask the user for the phone PIN (an error from the previous attempt may be
-/// shown). None if cancelled.
-pub type AskPin<'a> = &'a (dyn Fn(Option<String>) -> Option<PinAnswer> + Sync);
-
-/// How to unlock the phone if it is locked
-pub struct Unlocker<'a> {
-    pub ask_pin: AskPin<'a>,
-    /// Window to attach the Windows Hello prompt to
-    pub hwnd: Option<isize>,
-}
-
-fn not_on_lock_screen(focus: &str) -> String {
-    let what = if focus.contains("camera") {
-        "The camera".to_string()
-    } else if focus.is_empty() {
-        "Something".to_string()
-    } else {
-        format!("Something ({focus})")
-    };
-    format!(
-        "{what} is open over the phone lock screen, so the PIN was not typed. \
-         Close it on the phone and try again."
-    )
-}
-
-/// Unlock the (locked) phone with the saved PIN (after Windows Hello if
-/// enabled) or a PIN typed in the launcher
-fn unlock(
-    serial: &str,
-    config: &Config,
-    unlocker: &Unlocker,
-    progress: &dyn Fn(&str),
-    cancel: &AtomicBool,
-    timing: &mut Timing,
-) -> Result<(), String> {
-    // Wake the phone and bring up the PIN entry while Windows Hello or the
-    // PIN prompt is shown
-    {
-        let serial = serial.to_string();
-        std::thread::spawn(move || phone::show_unlock_prompt(&serial));
-    }
-
-    let mut error = None;
-    let mut attempts = 0;
-    let saved = secret::load_pin(&config.device_id);
-    let mut saved_rejected = false;
-
-    if let Some(pin) = &saved {
-        let allowed = if config.hello_for_saved_pin {
-            progress("Confirm with Windows Hello...");
-            let message = format!("Unlock {} with its saved PIN", config.phone_name);
-            let result = secret::verify_user(unlocker.hwnd, &message);
-            timing.step("windows hello");
-            match result {
-                Ok(true) => true,
-                Ok(false) => {
-                    error = Some("Windows Hello did not confirm. Enter the phone PIN instead.".to_string());
-                    false
-                }
-                Err(e) => {
-                    error = Some(format!("{e}. Enter the phone PIN instead."));
-                    false
-                }
-            }
-        } else {
-            true
-        };
-        if allowed {
-            progress("Unlocking the phone...");
-            let result = phone::enter_pin(serial, pin);
-            timing.step("phone unlock");
-            match result {
-                phone::PinResult::Unlocked => return Ok(()),
-                phone::PinResult::NotOnLockScreen(focus) => return Err(not_on_lock_screen(&focus)),
-                phone::PinResult::Rejected => {
-                    // Not tried again automatically (each try counts as a
-                    // failed attempt on the phone), but kept: it may have
-                    // failed for another reason
-                    attempts += 1;
-                    saved_rejected = true;
-                    error =
-                        Some("The saved PIN did not unlock the phone. If it was changed, enter the new one.".into());
-                }
-            }
-        }
-    }
-
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(CANCELLED.into());
-        }
-        if attempts >= MAX_ATTEMPTS {
-            return Err(format!(
-                "Stopped after {attempts} unsuccessful attempts, so that the phone does not lock you out. \
-                 Unlock it on the phone itself."
-            ));
-        }
-        progress("Waiting for the phone PIN...");
-        let answer = (unlocker.ask_pin)(error.take());
-        timing.step("pin typed");
-        let Some(answer) = answer else {
-            return Err(CANCELLED.into());
-        };
-        if answer.pin.is_empty() {
-            error = Some("Enter the PIN or password".into());
-            continue;
-        }
-        progress("Unlocking the phone...");
-        let result = phone::enter_pin(serial, &answer.pin);
-        timing.step("phone unlock");
-        match result {
-            phone::PinResult::Unlocked => {
-                if answer.remember {
-                    if let Err(e) = secret::save_pin(&config.device_id, &answer.pin) {
-                        progress(&e);
-                    }
-                } else if saved_rejected && saved.as_deref() != Some(answer.pin.as_str()) {
-                    // Another PIN works: the saved one is out of date
-                    secret::forget_pin(&config.device_id);
-                }
-                return Ok(());
-            }
-            phone::PinResult::NotOnLockScreen(focus) => return Err(not_on_lock_screen(&focus)),
-            phone::PinResult::Rejected => {
-                attempts += 1;
-                error = Some(format!(
-                    "That did not unlock the phone (attempt {attempts} of {MAX_ATTEMPTS})."
-                ));
-            }
-        }
-    }
-}
 
 /// What to show in a scrcpy window
 pub enum Target {
@@ -259,56 +116,43 @@ impl Timing {
 }
 
 /// Open a scrcpy window for a phone app (in its own virtual display) or for
-/// the phone screen, unlocking the phone first if needed.
+/// the phone screen.
+///
+/// The phone is never unlocked: apps open on their own display even while the
+/// phone is locked (if it is asleep, only that display is woken up), and the
+/// phone screen shows the lock screen, to unlock in the window.
 ///
 /// The window is opened at `geometry`, and its position and size are saved
 /// when it is closed. `on_window` is called with the scrcpy process id as soon
 /// as its window is visible (to hand over from the splash window).
-///
-/// For apps, the phone is locked again afterwards: apps on a virtual display
-/// keep working while the phone itself still asks for the PIN.
 pub fn launch(
     config: &Config,
     target: &Target,
     geometry: Geometry,
-    unlocker: &Unlocker,
     on_window: &dyn Fn(u32),
     progress: &dyn Fn(&str),
     cancel: &AtomicBool,
 ) -> Result<(), String> {
     let mut timing = Timing::new();
-    // One launch at a time: they would unlock and lock the phone under each
-    // other's feet
+    // One launch at a time: waking an app display puts the main display to
+    // sleep, which would put another app display being woken back to sleep
     let (_turn, waited) = LaunchTurn::wait(progress, cancel)?;
     if waited {
         timing.step("wait for other launch");
     }
-    // A previous launch left the relock to this one
-    let relock_owed = take_relock_pending();
     progress("Connecting to the phone...");
-    let serial = match phone::connect(config) {
-        Ok(serial) => serial,
-        Err(e) => {
-            if relock_owed {
-                mark_relock_pending();
-            }
-            return Err(e);
-        }
-    };
+    let serial = phone::connect(config)?;
     timing.step("connect");
 
-    let mut unlocked_here = false;
     let result = launch_connected(
         config,
         target,
         geometry,
         &serial,
-        unlocker,
         on_window,
         progress,
         cancel,
         &mut timing,
-        &mut unlocked_here,
     );
 
     let log_name = target.log_name();
@@ -316,23 +160,6 @@ pub fn launch(
         Ok(()) => timing.write(&log_name),
         Err(e) if !e.is_empty() => timing.write(&format!("{log_name} (failed)")),
         Err(_) => {}
-    }
-
-    // Lock the phone again (apps keep working on their virtual display)
-    if config.relock_after_unlock && matches!(target, Target::App { .. }) && (unlocked_here || relock_owed) {
-        if others_waiting() {
-            mark_relock_pending();
-        } else {
-            if result.is_ok() {
-                // Let the app start while the phone is unlocked
-                std::thread::sleep(Duration::from_millis(1500));
-            }
-            if others_waiting() {
-                mark_relock_pending();
-            } else {
-                phone::lock(&serial);
-            }
-        }
     }
     // Leave scrcpy running on its own
     result
@@ -344,47 +171,18 @@ fn launch_connected(
     target: &Target,
     geometry: Geometry,
     serial: &str,
-    unlocker: &Unlocker,
     on_window: &dyn Fn(u32),
     progress: &dyn Fn(&str),
     cancel: &AtomicBool,
     timing: &mut Timing,
-    unlocked_here: &mut bool,
 ) -> Result<(), String> {
-    let locked = phone::is_locked(serial);
+    // An app display created while the phone is locked (and maybe asleep)
+    // must be woken up on its own and kept awake
+    let open_locked = matches!(target, Target::App { .. }) && phone::is_locked(serial);
     timing.step("lock check");
-    // Apps can be opened without unlocking the phone: only their display is
-    // woken up once opened
-    let open_locked = locked && config.open_locked_without_unlocking && matches!(target, Target::App { .. });
-    if open_locked {
-        if config.hello_for_locked_apps {
-            progress("Confirm with Windows Hello...");
-            let name = match target {
-                Target::App { name, .. } => name.as_str(),
-                Target::PhoneScreen => "the phone screen",
-            };
-            let message = format!("Open {name} from {}", config.phone_name);
-            let result = secret::verify_user(unlocker.hwnd, &message);
-            timing.step("windows hello");
-            match result {
-                Ok(true) => {}
-                Ok(false) => return Err("Windows Hello did not confirm.".into()),
-                Err(e) => {
-                    return Err(format!(
-                        "{e}. To open apps without it, turn off \"Ask for Windows Hello before opening an app \
-                         while the phone is locked\" in Settings."
-                    ))
-                }
-            }
-        }
-    } else if locked {
-        unlock(serial, config, unlocker, progress, cancel, timing)?;
-        *unlocked_here = true;
-    }
     if cancel.load(Ordering::Relaxed) {
         return Err(CANCELLED.into());
     }
-
     let g = geometry;
     let mut args = vec![format!("--serial={serial}")];
     match target {
@@ -476,25 +274,6 @@ struct LaunchTurn {
     _file: std::fs::File,
 }
 
-fn queue_dir() -> std::path::PathBuf {
-    crate::config::data_dir().join("launch-queue")
-}
-
-fn relock_pending_path() -> std::path::PathBuf {
-    crate::config::data_dir().join("relock-pending")
-}
-
-/// Whether a file was modified recently (older ones are left over by killed
-/// processes)
-fn is_recent(path: &std::path::Path) -> bool {
-    std::fs::metadata(path)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.elapsed().ok())
-        .map(|age| age < Duration::from_secs(120))
-        .unwrap_or(false)
-}
-
 impl LaunchTurn {
     /// Wait for the other launches to finish. Returns whether it waited.
     fn wait(progress: &dyn Fn(&str), cancel: &AtomicBool) -> Result<(Self, bool), String> {
@@ -516,9 +295,6 @@ impl LaunchTurn {
         }
 
         progress("Waiting for the other app to open...");
-        let _ = std::fs::create_dir_all(queue_dir());
-        let marker = queue_dir().join(std::process::id().to_string());
-        let _ = std::fs::write(&marker, b"");
         let result = loop {
             if cancel.load(Ordering::Relaxed) {
                 break Err(CANCELLED.to_string());
@@ -529,29 +305,8 @@ impl LaunchTurn {
                 Err(e) => break Err(e),
             }
         };
-        let _ = std::fs::remove_file(&marker);
         result.map(|()| (Self { _file: file }, true))
     }
-}
-
-/// Whether other launches are waiting for their turn
-fn others_waiting() -> bool {
-    std::fs::read_dir(queue_dir())
-        .map(|entries| entries.flatten().any(|e| is_recent(&e.path())))
-        .unwrap_or(false)
-}
-
-/// Leave the relock to the next launch (so that the phone is not locked and
-/// unlocked again between apps opened together)
-fn mark_relock_pending() {
-    let _ = std::fs::write(relock_pending_path(), b"");
-}
-
-fn take_relock_pending() -> bool {
-    let path = relock_pending_path();
-    let pending = is_recent(&path);
-    let _ = std::fs::remove_file(&path);
-    pending
 }
 
 /// Call audio: phone audio (including calls) played on the computer, and the
