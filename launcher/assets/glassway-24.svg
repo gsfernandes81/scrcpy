@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 64 64">
+  <!-- Glassway icon, simplified for 24 px -->
+  <defs>
+    <linearGradient id="win" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#BDE6FF"/><stop offset="1" stop-color="#5AB2F2"/></linearGradient>
+    <linearGradient id="phone" x1="0" y1="0" x2="0.4" y2="1"><stop offset="0" stop-color="#2F7BE6"/><stop offset="1" stop-color="#173F9E"/></linearGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFFFFF" stop-opacity=".85"/><stop offset="1" stop-color="#FFFFFF" stop-opacity=".35"/></linearGradient>
+  </defs>
+  <rect x="4" y="15" width="42" height="33" rx="6" fill="url(#win)"/>
+  <rect x="32" y="6" width="28" height="52" rx="7" fill="url(#phone)"/>
+  <rect x="36" y="11" width="20" height="42" rx="4" fill="url(#glass)"/>
+</svg>

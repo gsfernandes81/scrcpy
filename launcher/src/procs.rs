@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 /// The folder containing scrcpy.exe, adb.exe and scrcpy-server (this exe is
 /// shipped in the same folder)
 pub fn app_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("SCRCPY_LAUNCHER_APP_DIR") {
+    if let Some(dir) = std::env::var_os("GLASSWAY_APP_DIR") {
         return dir.into();
     }
     std::env::current_exe()
@@ -130,9 +130,19 @@ mod win {
     };
     use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowThreadProcessId, IsWindowVisible, SetForegroundWindow, SystemParametersInfoW,
-        SPI_GETWORKAREA, WS_OVERLAPPEDWINDOW,
+        EnumWindows, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindow,
+        SystemParametersInfoW, SPI_GETWORKAREA, SW_RESTORE, WS_OVERLAPPEDWINDOW,
     };
+
+    pub fn activate(hwnd: isize) {
+        let hwnd = hwnd as HWND;
+        unsafe {
+            if IsIconic(hwnd) != 0 {
+                ShowWindow(hwnd, SW_RESTORE);
+            }
+            SetForegroundWindow(hwnd);
+        }
+    }
 
     struct Search {
         pid: u32,
@@ -217,6 +227,15 @@ pub fn bring_to_front(pid: u32) {
 #[cfg(not(windows))]
 pub fn bring_to_front(_pid: u32) {}
 
+/// Restore a window if minimized and bring it to the front
+#[cfg(windows)]
+pub fn activate(hwnd: isize) {
+    win::activate(hwnd);
+}
+
+#[cfg(not(windows))]
+pub fn activate(_hwnd: isize) {}
+
 /// Position to give a (standard, decorated) window so that its client area
 /// starts at (x, y), in physical pixels
 #[cfg(windows)]
@@ -273,5 +292,5 @@ fn has_visible_window(pid: u32) -> bool {
 fn has_visible_window(_pid: u32) -> bool {
     // Unknown (development only): wait_window() waits for the timeout, unless
     // testing with a fake scrcpy
-    std::env::var_os("SCRCPY_LAUNCHER_FAKE_WINDOW").is_some()
+    std::env::var_os("GLASSWAY_FAKE_WINDOW").is_some()
 }

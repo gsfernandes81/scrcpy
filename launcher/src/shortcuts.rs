@@ -4,7 +4,7 @@ use crate::config::{self, Config};
 use crate::phone::App;
 use std::path::{Path, PathBuf};
 
-const EXE_NAME: &str = "scrcpy-launcher.exe";
+const EXE_NAME: &str = "glassway.exe";
 
 pub fn safe_file_name(name: &str) -> String {
     let clean: String = name
@@ -41,6 +41,15 @@ pub fn call_shortcut_path(config: &Config) -> PathBuf {
 }
 
 pub fn launcher_shortcut_path(config: &Config) -> PathBuf {
+    start_menu_dir(config).join(format!(
+        "{} ({}).lnk",
+        config::APP_NAME,
+        safe_file_name(&config.phone_name)
+    ))
+}
+
+/// The launcher's shortcut before it was named Glassway: "<phone name>.lnk"
+pub fn old_launcher_shortcut_path(config: &Config) -> PathBuf {
     start_menu_dir(config).join(format!("{}.lnk", safe_file_name(&config.phone_name)))
 }
 
@@ -217,15 +226,14 @@ pub fn add_launcher(config: &Config) -> Result<(), String> {
         &launcher_shortcut_path(config),
         "",
         None,
-        &format!("Open apps from {}", config.phone_name),
+        &format!("Open apps from {} in their own windows", config.phone_name),
         None,
     )
 }
 
 /// The phone was renamed: move its Start menu shortcuts to the folder of the
-/// new name, renaming those that end with the old name (" (Phone).lnk", and
-/// the launcher's "Phone.lnk"). Run `recreate` afterwards to update their
-/// descriptions.
+/// new name, renaming those that end with " (<old name>).lnk". Run
+/// `recreate_shortcuts` afterwards to update their descriptions.
 pub fn rename_phone(old: &Config, new: &Config) -> Result<(), String> {
     let old_name = safe_file_name(&old.phone_name);
     let new_name = safe_file_name(&new.phone_name);
@@ -255,9 +263,6 @@ pub fn rename_phone(old: &Config, new: &Config) -> Result<(), String> {
 
 /// The file name of a shortcut after renaming the phone
 pub fn renamed_shortcut(file: &str, old_name: &str, new_name: &str) -> String {
-    if file == format!("{old_name}.lnk") {
-        return format!("{new_name}.lnk");
-    }
     match file.strip_suffix(&format!(" ({old_name}).lnk")) {
         Some(base) => format!("{base} ({new_name}).lnk"),
         None => file.to_string(),
@@ -289,6 +294,45 @@ pub fn install() -> Result<PathBuf, String> {
         )
     })?;
     Ok(dst.join(EXE_NAME))
+}
+
+/// Start Glassway in the tray when signing in to Windows (or not)
+#[cfg(windows)]
+pub fn set_start_with_windows(enabled: bool) -> Result<(), String> {
+    use windows_sys::Win32::Foundation::ERROR_FILE_NOT_FOUND;
+    use windows_sys::Win32::System::Registry::{RegDeleteKeyValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ};
+    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let key = wide("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+    let name = wide(config::APP_NAME);
+    let ret = unsafe {
+        if enabled {
+            let exe = launcher_exe().to_string_lossy().into_owned();
+            let data = wide(&format!("\"{exe}\" --tray"));
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                key.as_ptr(),
+                name.as_ptr(),
+                REG_SZ,
+                data.as_ptr().cast(),
+                (data.len() * 2) as u32,
+            )
+        } else {
+            match RegDeleteKeyValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr()) {
+                ERROR_FILE_NOT_FOUND => 0,
+                ret => ret,
+            }
+        }
+    };
+    if ret == 0 {
+        Ok(())
+    } else {
+        Err(format!("Could not change the Windows startup setting (error {ret})"))
+    }
+}
+
+#[cfg(not(windows))]
+pub fn set_start_with_windows(_enabled: bool) -> Result<(), String> {
+    Ok(())
 }
 
 fn copy_dir(src: &Path, dst: &Path) -> std::io::Result<()> {
@@ -327,10 +371,10 @@ mod tests {
 
     #[test]
     fn renamed_shortcuts() {
-        assert_eq!(renamed_shortcut("WhatsApp (Phone).lnk", "Phone", "S24 Ultra"), "WhatsApp (S24 Ultra).lnk");
-        assert_eq!(renamed_shortcut("Call audio (Phone).lnk", "Phone", "S24 Ultra"), "Call audio (S24 Ultra).lnk");
-        assert_eq!(renamed_shortcut("Phone.lnk", "Phone", "S24 Ultra"), "S24 Ultra.lnk");
-        assert_eq!(renamed_shortcut("desktop.ini", "Phone", "S24 Ultra"), "desktop.ini");
+        assert_eq!(renamed_shortcut("WhatsApp (Phone).lnk", "Phone", "Pixel 9"), "WhatsApp (Pixel 9).lnk");
+        assert_eq!(renamed_shortcut("Call audio (Phone).lnk", "Phone", "Pixel 9"), "Call audio (Pixel 9).lnk");
+        assert_eq!(renamed_shortcut("Glassway (Phone).lnk", "Phone", "Pixel 9"), "Glassway (Pixel 9).lnk");
+        assert_eq!(renamed_shortcut("desktop.ini", "Phone", "Pixel 9"), "desktop.ini");
     }
 
     #[test]
@@ -338,9 +382,9 @@ mod tests {
         let root = std::env::temp_dir().join(format!("launcher-rename-{}", std::process::id()));
         std::env::set_var("APPDATA", &root);
         let config = |name: &str| Config { phone_name: name.into(), ..Config::default() };
-        let (old, new, case) = (config("Phone"), config("S24 Ultra"), config("s24 ultra"));
+        let (old, new, case) = (config("Phone"), config("Pixel 9"), config("pixel 9"));
         std::fs::create_dir_all(start_menu_dir(&old)).unwrap();
-        for file in ["WhatsApp (Phone).lnk", "Call audio (Phone).lnk", "Phone.lnk"] {
+        for file in ["WhatsApp (Phone).lnk", "Call audio (Phone).lnk", "Glassway (Phone).lnk"] {
             std::fs::write(start_menu_dir(&old).join(file), "").unwrap();
         }
         rename_phone(&old, &new).unwrap();

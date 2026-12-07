@@ -4,9 +4,11 @@
 mod adb_server;
 mod config;
 mod flows;
+mod instance;
 mod phone;
 mod procs;
 mod shortcuts;
+mod tray;
 
 use config::Config;
 use flows::CallSession;
@@ -22,7 +24,7 @@ use std::time::Duration;
 slint::include_modules!();
 
 enum Mode {
-    Main { start_call: bool },
+    Main { start_call: bool, in_tray: bool },
     Launch(flows::Target),
 }
 
@@ -43,13 +45,15 @@ fn parse_args() -> Mode {
     }
     Mode::Main {
         start_call: args.iter().any(|a| a == "--call-audio"),
+        in_tray: args.iter().any(|a| a == "--tray"),
     }
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    config::migrate_old_folders();
     match parse_args() {
         Mode::Launch(target) => run_splash(target),
-        Mode::Main { start_call } => run_main(start_call),
+        Mode::Main { start_call, in_tray } => run_main(start_call, in_tray),
     }
 }
 
@@ -345,6 +349,11 @@ const DONE_FEEDBACK: Duration = Duration::from_secs(2);
 const OPENING_FEEDBACK: Duration = Duration::from_secs(3);
 
 fn set_feedback(ui: &MainWindow, slot: &Slot, state: FbState, text: &str) {
+    // Call audio started from the tray (or stopped by itself): show why
+    if state == FbState::Error && matches!(slot, Slot::Call) && !ui.window().is_visible() {
+        ui.set_page(1);
+        show_window(ui);
+    }
     with_state(|s| *s.feedback_generation.entry(slot.clone()).or_default() += 1);
     let fb = Fb {
         state: state as i32,
@@ -599,6 +608,7 @@ fn load_settings_into_ui(ui: &MainWindow) {
     ui.set_set_app_args(c.app_args.clone().into());
     ui.set_set_call_args(c.call_args.clone().into());
     ui.set_stop_adb_on_close(c.stop_adb_on_close);
+    ui.set_start_with_windows(c.start_with_windows);
     ui.set_show_system(c.show_system);
     ui.set_show_hidden(c.show_hidden);
     ui.set_sort(if c.sort == "recent" { 1 } else { 0 });
@@ -706,7 +716,70 @@ fn find_app(package: &str) -> Option<App> {
     with_state(|s| s.apps.iter().find(|a| a.package == package).cloned())
 }
 
-fn run_main(start_call: bool) -> Result<(), slint::PlatformError> {
+/// Show the main window (from the tray) and bring it to the front
+fn show_window(ui: &MainWindow) {
+    let _ = ui.show();
+    if let Some(hwnd) = hwnd_of(ui.window()) {
+        procs::activate(hwnd);
+    }
+}
+
+/// "Pixel 9 · 82% · Connected", for the tray
+fn phone_summary(ui: &MainWindow) -> String {
+    let name = ui.get_phone_name();
+    if !ui.get_connected() {
+        return format!("{name} · {}", ui.get_phone_status());
+    }
+    match ui.get_battery_level() {
+        level if level >= 0 => format!("{name} · {level}% · Connected"),
+        _ => format!("{name} · Connected"),
+    }
+}
+
+fn tray_action(ui: &MainWindow, action: tray::Action) {
+    match action {
+        tray::Action::Show => show_window(ui),
+        tray::Action::Reconnect => refresh_phone(ui, true),
+        tray::Action::ToggleCall => {
+            if !ui.get_busy() {
+                ui.invoke_toggle_call();
+            }
+        }
+        tray::Action::KillAdb => ui.invoke_kill_adb_server(),
+        tray::Action::Exit => {
+            let _ = slint::quit_event_loop();
+        }
+    }
+}
+
+/// Glassway was started again while running
+fn instance_request(ui: &MainWindow, request: instance::Request) {
+    show_window(ui);
+    if let instance::Request::CallAudio = request {
+        ui.set_page(1);
+        if !ui.get_call_running() && !ui.get_busy() {
+            ui.invoke_toggle_call();
+        }
+    }
+}
+
+thread_local! {
+    /// Started after exiting (the installed copy, after installing)
+    static RESTART: RefCell<Option<std::path::PathBuf>> = const { RefCell::new(None) };
+}
+
+fn run_main(start_call: bool, in_tray: bool) -> Result<(), slint::PlatformError> {
+    let Some(mut instance) = instance::acquire() else {
+        // Already running (in the tray): show it, unless starting with Windows
+        if !in_tray {
+            instance::send(if start_call {
+                instance::Request::CallAudio
+            } else {
+                instance::Request::Show
+            });
+        }
+        return Ok(());
+    };
     let ui = MainWindow::new()?;
     adb_server::forget_if_stopped();
     STATE.with(|s| {
@@ -720,8 +793,9 @@ fn run_main(start_call: bool) -> Result<(), slint::PlatformError> {
     });
     let call: Arc<Mutex<Option<CallSession>>> = Arc::new(Mutex::new(None));
 
-    // Shortcuts created by older versions lack their AppUserModelID
-    const SHORTCUTS_VERSION: u32 = 1;
+    // Version 1: AppUserModelIDs. Version 2: renamed to Glassway (the
+    // launcher shortcut, the AppUserModelIDs and the installed copy)
+    const SHORTCUTS_VERSION: u32 = 2;
     if config().shortcuts_version < SHORTCUTS_VERSION {
         recreate_shortcuts();
         with_state(|s| {
@@ -730,10 +804,34 @@ fn run_main(start_call: bool) -> Result<(), slint::PlatformError> {
         });
     }
 
+    let _ = shortcuts::set_start_with_windows(config().start_with_windows);
+
     load_settings_into_ui(&ui);
     refresh_shortcut_flags(&ui);
     refresh_app_list(&ui);
     update_mics(&ui, Vec::new());
+
+    // Tray icon: closing the window keeps Glassway running there
+    let tray = {
+        let weak = ui.as_weak();
+        tray::create(move |action| {
+            let _ = weak.upgrade_in_event_loop(move |ui| tray_action(&ui, action));
+        })
+    }
+    .ok()
+    .map(Rc::new);
+    if tray.is_none() {
+        ui.window().on_close_requested(|| {
+            let _ = slint::quit_event_loop();
+            slint::CloseRequestResponse::HideWindow
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        instance.listen(move |request| {
+            let _ = weak.upgrade_in_event_loop(move |ui| instance_request(&ui, request));
+        });
+    }
 
     ui.on_refresh_phone({
         let weak = ui.as_weak();
@@ -897,7 +995,8 @@ fn run_main(start_call: bool) -> Result<(), slint::PlatformError> {
             match shortcuts::install() {
                 Ok(exe) => {
                     recreate_shortcuts();
-                    let _ = std::process::Command::new(exe).spawn();
+                    // Started once this instance has exited (one at a time)
+                    RESTART.with(|r| *r.borrow_mut() = Some(exe));
                     let _ = slint::quit_event_loop();
                 }
                 Err(e) => set_feedback(&ui, &Slot::Install, FbState::Error, &e),
@@ -944,6 +1043,20 @@ fn run_main(start_call: bool) -> Result<(), slint::PlatformError> {
                     }
                 });
             });
+        }
+    });
+    ui.on_start_with_windows_changed({
+        let weak = ui.as_weak();
+        move || {
+            let ui = weak.unwrap();
+            let value = ui.get_start_with_windows();
+            with_state(|s| {
+                s.config.start_with_windows = value;
+                let _ = s.config.save();
+            });
+            if let Err(e) = shortcuts::set_start_with_windows(value) {
+                set_feedback(&ui, &Slot::Install, FbState::Error, &e);
+            }
         }
     });
     ui.on_stop_adb_on_close_changed({
@@ -1011,7 +1124,13 @@ fn run_main(start_call: bool) -> Result<(), slint::PlatformError> {
     monitor.start(slint::TimerMode::Repeated, Duration::from_secs(1), {
         let weak = ui.as_weak();
         let call = call.clone();
-        move || check_call(&weak, &call)
+        let tray = tray.clone();
+        move || {
+            check_call(&weak, &call);
+            if let (Some(tray), Some(ui)) = (&tray, weak.upgrade()) {
+                tray.update(&phone_summary(&ui), ui.get_call_running());
+            }
+        }
     });
 
     // Initial state
@@ -1036,18 +1155,28 @@ fn run_main(start_call: bool) -> Result<(), slint::PlatformError> {
     if start_call {
         ui.set_page(1);
     }
-    if let Some(page) = std::env::var("SCRCPY_LAUNCHER_PAGE").ok().and_then(|p| p.parse().ok()) {
+    if let Some(page) = std::env::var("GLASSWAY_PAGE").ok().and_then(|p| p.parse().ok()) {
         ui.set_page(page); // development: screenshots
     }
 
-    ui.run()?;
+    // Starting with Windows: in the tray only (if there is one)
+    if !in_tray || tray.is_none() {
+        ui.show()?;
+    }
+    slint::run_event_loop_until_quit()?;
 
-    // Window closed: stop call audio (and turn the phone Bluetooth back on)
+    // Exit: stop call audio (and turn the phone Bluetooth back on)
+    let _ = ui.hide();
+    drop(tray);
     if let Some(mut session) = call.lock().unwrap().take() {
         let _ = session.stop();
     }
     if config().stop_adb_on_close {
         adb_server::stop_if_ours();
+    }
+    drop(instance);
+    if let Some(exe) = RESTART.with(|r| r.borrow_mut().take()) {
+        let _ = std::process::Command::new(exe).spawn();
     }
     Ok(())
 }
@@ -1129,7 +1258,6 @@ fn check_call(weak: &Weak<MainWindow>, call: &Arc<Mutex<Option<CallSession>>>) {
     }
 }
 
-/// After installing, point the existing shortcuts to the installed launcher
 /// Moves the Start menu shortcuts if the phone's name changed from `old`'s,
 /// so that they keep ending with " (<phone name>)"
 fn phone_renamed(old: &Config) -> Result<(), String> {
@@ -1142,8 +1270,14 @@ fn phone_renamed(old: &Config) -> Result<(), String> {
     Ok(())
 }
 
+/// After installing, point the existing shortcuts to the installed launcher
 fn recreate_shortcuts() {
     let config = config();
+    // Named after the phone alone before Glassway: "Glassway (<phone>)" now
+    let old_launcher = shortcuts::old_launcher_shortcut_path(&config);
+    if old_launcher.exists() && shortcuts::remove(&old_launcher).is_ok() {
+        let _ = shortcuts::add_launcher(&config);
+    }
     let apps = with_state(|s| s.apps.clone());
     for app in &apps {
         if shortcuts::app_shortcut_path(&config, &app.name).exists() {

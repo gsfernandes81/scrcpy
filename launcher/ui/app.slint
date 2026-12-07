@@ -477,8 +477,8 @@ component AppItem inherits Rectangle {
 }
 
 export component MainWindow inherits Window {
-    title: phone-name + " - scrcpy";
-    icon: @image-url("../../app/data/scrcpy.png");
+    title: "Glassway";
+    icon: @image-url("../assets/glassway.png");
     preferred-width: 900px;
     preferred-height: 660px;
     min-width: 680px;
@@ -531,6 +531,7 @@ export component MainWindow inherits Window {
     in-out property <string> set-app-args;
     in-out property <string> set-call-args;
     in-out property <bool> stop-adb-on-close: true;
+    in-out property <bool> start-with-windows: true;
     in property <bool> installed;
     in property <string> install-location;
     in property <bool> launcher-shortcut-exists;
@@ -557,6 +558,7 @@ export component MainWindow inherits Window {
     callback toggle-launcher-shortcut();
     callback kill-adb-server();
     callback stop-adb-on-close-changed();
+    callback start-with-windows-changed();
 
     HorizontalLayout {
         // Navigation pane
@@ -888,7 +890,7 @@ export component MainWindow inherits Window {
                             SectionTitle { text: "Phone"; }
                             Text { text: "Name (Start menu folder and window titles)"; }
                             LineEdit { text <=> set-phone-name; }
-                            Hint { text: "The phone is never unlocked by the launcher. Apps open in their own window while the phone stays locked. The phone screen window shows the lock screen if the phone is locked: unlock it there."; }
+                            Hint { text: "The phone is never unlocked by Glassway. Apps open in their own window while the phone stays locked. The phone screen window shows the lock screen if the phone is locked: unlock it there."; }
                         }
                     }
                     Card {
@@ -971,8 +973,8 @@ export component MainWindow inherits Window {
                                 spacing: 12px;
                                 VerticalLayout {
                                     horizontal-stretch: 1;
-                                    Text { text: "Stop server when the launcher closes"; }
-                                    Hint { text: "Only if started by the launcher and no app windows are open"; }
+                                    Text { text: "Stop server when Glassway exits"; }
+                                    Hint { text: "Only if started by Glassway and no app windows are open"; }
                                 }
                                 Switch {
                                     checked <=> stop-adb-on-close;
@@ -986,17 +988,29 @@ export component MainWindow inherits Window {
                         VerticalLayout {
                             padding: 18px;
                             spacing: 10px;
-                            SectionTitle { text: "Installation"; }
+                            SectionTitle { text: "Installation and startup"; }
                             Hint { text: installed ? "Installed in " + install-location : "Running from a downloaded folder. Install it so that Start menu shortcuts keep working if you move or delete this folder (also used to update after downloading a new release)."; }
                             HorizontalLayout {
                                 spacing: 10px;
                                 alignment: start;
                                 Button { text: installed ? "Installed" : "Install to this PC"; enabled: !installed; clicked => { install(); } }
                                 ActionButton {
-                                    text: launcher-shortcut-exists ? "Remove launcher from Start menu" : "Add launcher to Start menu";
+                                    text: launcher-shortcut-exists ? "Remove Glassway from Start menu" : "Add Glassway to Start menu";
                                     state: fb-install.state == 2 ? 2 : 0;
                                     done-text: launcher-shortcut-exists ? "Added to Start menu" : "Removed from Start menu";
                                     clicked => { toggle-launcher-shortcut(); }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 12px;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    Text { text: "Start with Windows"; }
+                                    Hint { text: "Starts in the tray when you sign in. Closing the window keeps Glassway in the tray: use Exit in its menu to quit."; }
+                                }
+                                Switch {
+                                    checked <=> start-with-windows;
+                                    toggled => { start-with-windows-changed(); }
                                 }
                             }
                             if fb-install.state == 3: StatusLine { fb: fb-install; }
