@@ -10,7 +10,7 @@ mod shortcuts;
 use config::Config;
 use flows::CallSession;
 use phone::{App, Mic};
-use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel, Weak};
+use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel, Weak};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -290,6 +290,8 @@ struct State {
     apps: Vec<App>,
     icons: HashMap<String, Image>,
     mics: Vec<Mic>,
+    /// Latest feedback per slot (so a timer only clears its own feedback)
+    feedback_generation: HashMap<Slot, u64>,
 }
 
 thread_local! {
@@ -304,26 +306,125 @@ fn config() -> Config {
     with_state(|s| s.config.clone())
 }
 
-fn set_message(ui: &MainWindow, msg: &str, error: bool) {
-    ui.set_message(msg.into());
-    ui.set_message_is_error(error);
+/// Where the feedback about an action is shown: next to the control that
+/// started it
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+enum Slot {
+    /// Not shown (the job reports its outcome itself)
+    Quiet,
+    Phone,
+    PhoneScreen,
+    Apps,
+    Call,
+    Mics,
+    CallShortcut,
+    Save,
+    Setup,
+    Install,
+    /// The Open button of an app row (by package)
+    Open(String),
+    /// The Add to Start button of an app row (by package)
+    Start(String),
 }
 
-/// Run a job in a background thread with the busy indicator, then `done` in
-/// the UI thread. Errors are shown in the status bar.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum FbState {
+    None = 0,
+    Busy = 1,
+    Done = 2,
+    Error = 3,
+}
+
+/// How long a confirmation ("Saved") stays
+const DONE_FEEDBACK: Duration = Duration::from_secs(2);
+/// How long "Opening..." stays: the app window is opened by another process,
+/// which shows its own progress (splash window)
+const OPENING_FEEDBACK: Duration = Duration::from_secs(3);
+
+fn set_feedback(ui: &MainWindow, slot: &Slot, state: FbState, text: &str) {
+    with_state(|s| *s.feedback_generation.entry(slot.clone()).or_default() += 1);
+    let fb = Fb {
+        state: state as i32,
+        text: text.replace('\n', "  ").into(),
+    };
+    match slot {
+        Slot::Quiet => {}
+        Slot::Phone => {
+            if state == FbState::Error {
+                ui.set_phone_status("Not connected".into());
+            }
+            ui.set_fb_phone(fb)
+        }
+        Slot::PhoneScreen => ui.set_fb_phone_screen(fb),
+        Slot::Apps => ui.set_fb_apps(fb),
+        Slot::Call => ui.set_fb_call(fb),
+        Slot::Mics => ui.set_fb_mics(fb),
+        Slot::CallShortcut => ui.set_fb_call_shortcut(fb),
+        Slot::Save => ui.set_fb_save(fb),
+        Slot::Setup => ui.set_fb_setup(fb),
+        Slot::Install => ui.set_fb_install(fb),
+        Slot::Open(package) | Slot::Start(package) => {
+            let open = matches!(slot, Slot::Open(_));
+            update_app_row(ui, package, |row| {
+                let button = if state == FbState::Error { 0 } else { state as i32 };
+                if open {
+                    row.open_state = button;
+                } else {
+                    row.start_state = button;
+                }
+                // A new action on the row replaces its previous error
+                row.error = if state == FbState::Error { fb.text.clone() } else { SharedString::new() };
+            });
+        }
+    }
+}
+
+/// Show feedback for a while, then clear it (unless newer feedback replaced
+/// it meanwhile)
+fn flash_feedback(ui: &MainWindow, slot: Slot, state: FbState, text: &str, duration: Duration) {
+    set_feedback(ui, &slot, state, text);
+    let generation = with_state(|s| s.feedback_generation[&slot]);
+    let weak = ui.as_weak();
+    slint::Timer::single_shot(duration, move || {
+        let Some(ui) = weak.upgrade() else { return };
+        if with_state(|s| s.feedback_generation.get(&slot) == Some(&generation)) {
+            set_feedback(&ui, &slot, FbState::None, "");
+        }
+    });
+}
+
+fn update_app_row(ui: &MainWindow, package: &str, f: impl FnOnce(&mut AppRow)) {
+    let model = ui.get_apps();
+    for i in 0..model.row_count() {
+        if let Some(mut row) = model.row_data(i) {
+            if row.package == package {
+                f(&mut row);
+                model.set_row_data(i, row);
+                return;
+            }
+        }
+    }
+}
+
+/// Run a job in a background thread, then `done` in the UI thread. Its
+/// progress and errors are shown at `slot`.
 fn run_job<T: Send + 'static>(
     ui: &MainWindow,
+    slot: Slot,
     job: impl FnOnce(&dyn Fn(&str)) -> Result<T, String> + Send + 'static,
     done: impl FnOnce(&MainWindow, T) + Send + 'static,
 ) {
     ui.set_busy(true);
+    set_feedback(ui, &slot, FbState::Busy, "");
     let weak = ui.as_weak();
     std::thread::spawn(move || {
         let progress = {
             let weak = weak.clone();
+            let slot = slot.clone();
             move |msg: &str| {
                 let msg = msg.to_string();
-                let _ = weak.upgrade_in_event_loop(move |ui| set_message(&ui, &msg, false));
+                let slot = slot.clone();
+                let _ = weak.upgrade_in_event_loop(move |ui| set_feedback(&ui, &slot, FbState::Busy, &msg));
             }
         };
         let result = job(&progress);
@@ -331,11 +432,11 @@ fn run_job<T: Send + 'static>(
             ui.set_busy(false);
             match result {
                 Ok(value) => {
-                    set_message(&ui, "", false);
+                    set_feedback(&ui, &slot, FbState::None, "");
                     done(&ui, value);
                 }
-                Err(e) if e.is_empty() => set_message(&ui, "", false),
-                Err(e) => set_message(&ui, &e.replace('\n', "  "), true),
+                Err(e) if e.is_empty() => set_feedback(&ui, &slot, FbState::None, ""),
+                Err(e) => set_feedback(&ui, &slot, FbState::Error, &e),
             }
         });
     });
@@ -372,6 +473,7 @@ fn refresh_app_list(ui: &MainWindow) {
                         .into(),
                     icon,
                     in_start: shortcuts::app_shortcut_path(&config, &a.name).exists(),
+                    ..Default::default()
                 }
             })
             .collect()
@@ -433,6 +535,7 @@ fn refresh_phone(ui: &MainWindow, force_restart: bool) {
     let config = config();
     run_job(
         ui,
+        Slot::Phone,
         move |_| {
             let serial = if force_restart {
                 phone::reconnect(&config)?
@@ -474,6 +577,7 @@ fn load_apps(ui: &MainWindow) {
     let config = config();
     run_job(
         ui,
+        Slot::Apps,
         move |progress| {
             progress("Loading the phone apps (this can take a moment)...");
             let serial = phone::connect(&config)?;
@@ -501,6 +605,7 @@ fn run_main(start_call: bool) -> Result<(), slint::PlatformError> {
             apps: phone::cached_apps(),
             icons: HashMap::new(),
             mics: Vec::new(),
+            feedback_generation: HashMap::new(),
         })
     });
     let call: Arc<Mutex<Option<CallSession>>> = Arc::new(Mutex::new(None));
@@ -537,9 +642,10 @@ fn run_main(start_call: bool) -> Result<(), slint::PlatformError> {
         move |package| {
             let ui = weak.unwrap();
             let Some(app) = find_app(&package) else { return };
+            let slot = Slot::Open(app.package.clone());
             match spawn_self(&["--open-app", &app.package, "--name", &app.name]) {
-                Ok(()) => set_message(&ui, &format!("Opening {}...", app.name), false),
-                Err(e) => set_message(&ui, &e, true),
+                Ok(()) => flash_feedback(&ui, slot, FbState::Busy, "", OPENING_FEEDBACK),
+                Err(e) => set_feedback(&ui, &slot, FbState::Error, &format!("Could not open {}: {e}", app.name)),
             }
         }
     });
@@ -551,15 +657,16 @@ fn run_main(start_call: bool) -> Result<(), slint::PlatformError> {
             let config = config();
             let path = shortcuts::app_shortcut_path(&config, &app.name);
             let result = if path.exists() {
-                shortcuts::remove(&path).map(|_| format!("Removed {} from the Start menu", app.name))
+                shortcuts::remove(&path)
             } else {
-                shortcuts::add_app(&config, &app).map(|_| format!("Added {} to the Start menu", app.name))
+                shortcuts::add_app(&config, &app)
             };
+            update_app_row(&ui, &package, |row| row.in_start = path.exists());
+            let slot = Slot::Start(app.package.clone());
             match result {
-                Ok(msg) => set_message(&ui, &msg, false),
-                Err(e) => set_message(&ui, &format!("Could not update the shortcut: {e}"), true),
+                Ok(_) => flash_feedback(&ui, slot, FbState::Done, "", DONE_FEEDBACK),
+                Err(e) => set_feedback(&ui, &slot, FbState::Error, &format!("Could not update the shortcut: {e}")),
             }
-            refresh_app_list(&ui);
         }
     });
     ui.on_mirror_phone({
@@ -567,8 +674,8 @@ fn run_main(start_call: bool) -> Result<(), slint::PlatformError> {
         move || {
             let ui = weak.unwrap();
             match spawn_self(&["--phone-screen"]) {
-                Ok(()) => set_message(&ui, "Opening the phone screen...", false),
-                Err(e) => set_message(&ui, &e, true),
+                Ok(()) => flash_feedback(&ui, Slot::PhoneScreen, FbState::Busy, "", OPENING_FEEDBACK),
+                Err(e) => set_feedback(&ui, &Slot::PhoneScreen, FbState::Error, &format!("Could not open the phone screen: {e}")),
             }
         }
     });
@@ -579,10 +686,11 @@ fn run_main(start_call: bool) -> Result<(), slint::PlatformError> {
         move || {
             run_job(
                 &weak.unwrap(),
+                Slot::Mics,
                 |_| Ok(phone::list_mics()),
                 |ui, mics| {
                     if mics.is_empty() {
-                        set_message(ui, "No microphone found", true);
+                        set_feedback(ui, &Slot::Mics, FbState::Error, "No microphone found");
                     }
                     update_mics(ui, mics);
                 },
@@ -628,10 +736,11 @@ fn run_main(start_call: bool) -> Result<(), slint::PlatformError> {
             } else {
                 shortcuts::add_call_audio(&config)
             };
-            if let Err(e) = result {
-                set_message(&ui, &format!("Could not update the shortcut: {e}"), true);
-            }
             refresh_shortcut_flags(&ui);
+            match result {
+                Ok(_) => flash_feedback(&ui, Slot::CallShortcut, FbState::Done, "", DONE_FEEDBACK),
+                Err(e) => set_feedback(&ui, &Slot::CallShortcut, FbState::Error, &format!("Could not update the shortcut: {e}")),
+            }
         }
     });
 
@@ -650,8 +759,8 @@ fn run_main(start_call: bool) -> Result<(), slint::PlatformError> {
                 s.config.call_args = ui.get_set_call_args().to_string();
             });
             match with_state(|s| s.config.save()) {
-                Ok(()) => set_message(&ui, "Settings saved", false),
-                Err(e) => set_message(&ui, &format!("Could not save the settings: {e}"), true),
+                Ok(()) => flash_feedback(&ui, Slot::Save, FbState::Done, "", DONE_FEEDBACK),
+                Err(e) => set_feedback(&ui, &Slot::Save, FbState::Error, &format!("Could not save the settings: {e}")),
             }
             load_settings_into_ui(&ui);
             refresh_shortcut_flags(&ui);
@@ -668,7 +777,7 @@ fn run_main(start_call: bool) -> Result<(), slint::PlatformError> {
                     let _ = std::process::Command::new(exe).spawn();
                     let _ = slint::quit_event_loop();
                 }
-                Err(e) => set_message(&ui, &e.replace('\n', "  "), true),
+                Err(e) => set_feedback(&ui, &Slot::Install, FbState::Error, &e),
             }
         }
     });
@@ -683,10 +792,11 @@ fn run_main(start_call: bool) -> Result<(), slint::PlatformError> {
             } else {
                 shortcuts::add_launcher(&config)
             };
-            if let Err(e) = result {
-                set_message(&ui, &format!("Could not update the shortcut: {e}"), true);
-            }
             refresh_shortcut_flags(&ui);
+            match result {
+                Ok(_) => flash_feedback(&ui, Slot::Install, FbState::Done, "", DONE_FEEDBACK),
+                Err(e) => set_feedback(&ui, &Slot::Install, FbState::Error, &format!("Could not update the shortcut: {e}")),
+            }
         }
     });
 
@@ -698,15 +808,13 @@ fn run_main(start_call: bool) -> Result<(), slint::PlatformError> {
             let config = config();
             run_job(
                 &ui,
+                Slot::Setup,
                 move |progress| {
                     progress("Setting up the phone...");
                     let serial = phone::connect(&config)?;
                     phone::set_up_app_displays(&serial)
                 },
-                |ui, ()| {
-                    ui.set_app_display_setup(true);
-                    set_message(ui, "Set up: app windows now work while the phone sleeps", false);
-                },
+                |ui, ()| ui.set_app_display_setup(true),
             );
         }
     });
@@ -717,15 +825,13 @@ fn run_main(start_call: bool) -> Result<(), slint::PlatformError> {
             let config = config();
             run_job(
                 &ui,
+                Slot::Setup,
                 move |progress| {
                     progress("Removing the setup from the phone...");
                     let serial = phone::connect(&config)?;
                     phone::remove_app_display_setup(&serial)
                 },
-                |ui, ()| {
-                    ui.set_app_display_setup(false);
-                    set_message(ui, "Setup removed from the phone", false);
-                },
+                |ui, ()| ui.set_app_display_setup(false),
             );
         }
     });
@@ -744,6 +850,7 @@ fn run_main(start_call: bool) -> Result<(), slint::PlatformError> {
         let weak = ui.as_weak();
         run_job(
             &ui,
+            Slot::Mics,
             |_| Ok(phone::list_mics()),
             move |ui, mics| {
                 update_mics(ui, mics);
@@ -778,6 +885,7 @@ fn toggle_call(ui: &MainWindow, call: &Arc<Mutex<Option<CallSession>>>) {
     if running {
         run_job(
             ui,
+            Slot::Call,
             move |progress| {
                 progress("Stopping call audio...");
                 match call.lock().unwrap().take() {
@@ -801,6 +909,7 @@ fn toggle_call(ui: &MainWindow, call: &Arc<Mutex<Option<CallSession>>>) {
         .unwrap_or_else(|| config.mic_source.clone());
         run_job(
             ui,
+            Slot::Call,
             move |progress| {
                 let session = CallSession::start(&config, progress)?;
                 *call.lock().unwrap() = Some(session);
@@ -838,9 +947,10 @@ fn check_call(weak: &Weak<MainWindow>, call: &Arc<Mutex<Option<CallSession>>>) {
         ui.set_call_status("Start it before or during a call".into());
         run_job(
             &ui,
+            Slot::Quiet,
             move |_| session.stop().map(|_| tail),
             |ui, tail| {
-                set_message(ui, &format!("Call audio stopped: {}", tail.replace('\n', "  ")), true);
+                set_feedback(ui, &Slot::Call, FbState::Error, &format!("Call audio stopped: {tail}"));
             },
         );
     }
