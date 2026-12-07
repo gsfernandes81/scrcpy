@@ -11,7 +11,7 @@ fn s(v: &str) -> String {
 
 fn adb(args: &[&str]) -> String {
     let args: Vec<String> = args.iter().map(|a| s(a)).collect();
-    run(&procs::adb_exe(), &args).map(|o| o.text).unwrap_or_default()
+    crate::adb_server::track(|| run(&procs::adb_exe(), &args).map(|o| o.text).unwrap_or_default())
 }
 
 fn adb_s(serial: &str, args: &[&str]) -> String {

@@ -1,6 +1,7 @@
 // No console window on Windows
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod adb_server;
 mod config;
 mod flows;
 mod phone;
@@ -599,6 +600,7 @@ fn find_app(package: &str) -> Option<App> {
 
 fn run_main(start_call: bool) -> Result<(), slint::PlatformError> {
     let ui = MainWindow::new()?;
+    adb_server::forget_if_stopped();
     STATE.with(|s| {
         *s.borrow_mut() = Some(State {
             config: Config::load(),
@@ -876,6 +878,7 @@ fn run_main(start_call: bool) -> Result<(), slint::PlatformError> {
     if let Some(mut session) = call.lock().unwrap().take() {
         let _ = session.stop();
     }
+    adb_server::stop_if_ours();
     Ok(())
 }
 

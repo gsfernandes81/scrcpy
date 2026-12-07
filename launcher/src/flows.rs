@@ -268,6 +268,18 @@ fn launch_connected(
     Ok(())
 }
 
+/// The launch lock if no launch is in progress (held, no launch can start)
+pub fn try_launch_turn() -> Option<std::fs::File> {
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(crate::config::data_dir().join("launch.lock"))
+        .ok()?;
+    file.try_lock().ok()?;
+    Some(file)
+}
+
 /// Held while a launch is in progress (a file lock, so across processes:
 /// each app is opened by its own launcher process)
 struct LaunchTurn {
