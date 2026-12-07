@@ -33,9 +33,6 @@ pub struct Config {
     pub stop_adb_on_close: bool,
     /// Start in the tray when signing in to Windows
     pub start_with_windows: bool,
-    /// Experimental: the phone shows its screen sharing indicator while app
-    /// windows are open
-    pub phone_indicator: bool,
 }
 
 impl Default for Config {
@@ -56,7 +53,6 @@ impl Default for Config {
             show_hidden: false,
             stop_adb_on_close: true,
             start_with_windows: true,
-            phone_indicator: false,
         }
     }
 }

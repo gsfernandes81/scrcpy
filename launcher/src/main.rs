@@ -610,7 +610,6 @@ fn load_settings_into_ui(ui: &MainWindow) {
     ui.set_set_call_args(c.call_args.clone().into());
     ui.set_stop_adb_on_close(c.stop_adb_on_close);
     ui.set_start_with_windows(c.start_with_windows);
-    ui.set_phone_indicator(c.phone_indicator);
     ui.set_show_system(c.show_system);
     ui.set_show_hidden(c.show_hidden);
     ui.set_sort(if c.sort == "recent" { 1 } else { 0 });
@@ -1062,20 +1061,6 @@ fn run_main(start_call: bool, in_tray: bool) -> Result<(), slint::PlatformError>
         }
     });
     let indicator = Rc::new(RefCell::new(indicator::Indicator::default()));
-    ui.on_phone_indicator_changed({
-        let weak = ui.as_weak();
-        let indicator = indicator.clone();
-        move || {
-            let ui = weak.unwrap();
-            let value = ui.get_phone_indicator();
-            with_state(|s| {
-                s.config.phone_indicator = value;
-                let _ = s.config.save();
-            });
-            let status = indicator.borrow_mut().tick(value, &config());
-            ui.set_phone_indicator_status(status.into());
-        }
-    });
     ui.on_stop_adb_on_close_changed({
         let weak = ui.as_weak();
         move || {
@@ -1149,7 +1134,7 @@ fn run_main(start_call: bool, in_tray: bool) -> Result<(), slint::PlatformError>
                 tray.update(&phone_summary(&ui), ui.get_call_running());
             }
             let config = config();
-            let status = indicator.borrow_mut().tick(config.phone_indicator, &config);
+            let status = indicator.borrow_mut().tick(&config);
             if let Some(ui) = weak.upgrade() {
                 ui.set_phone_indicator_status(status.into());
             }
