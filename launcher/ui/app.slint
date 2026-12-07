@@ -532,7 +532,6 @@ export component MainWindow inherits Window {
     in-out property <string> set-call-args;
     in-out property <bool> stop-adb-on-close: true;
     in-out property <bool> start-with-windows: true;
-    in-out property <bool> phone-indicator: false;
     in property <string> phone-indicator-status;
     in property <bool> installed;
     in property <string> install-location;
@@ -561,7 +560,6 @@ export component MainWindow inherits Window {
     callback kill-adb-server();
     callback stop-adb-on-close-changed();
     callback start-with-windows-changed();
-    callback phone-indicator-changed();
 
     HorizontalLayout {
         // Navigation pane
@@ -963,20 +961,9 @@ export component MainWindow inherits Window {
                         VerticalLayout {
                             padding: 18px;
                             spacing: 10px;
-                            HorizontalLayout {
-                                spacing: 12px;
-                                VerticalLayout {
-                                    horizontal-stretch: 1;
-                                    spacing: 4px;
-                                    SectionTitle { text: "Phone screen sharing indicator (experimental)"; }
-                                    Hint { text: "While app windows are open, the phone shows its screen sharing indicator (nothing is recorded). Stopping the sharing on the phone closes the app windows."; }
-                                }
-                                Switch {
-                                    checked <=> phone-indicator;
-                                    toggled => { phone-indicator-changed(); }
-                                }
-                            }
-                            if phone-indicator && phone-indicator-status != "": Text {
+                            SectionTitle { text: "Phone screen sharing indicator"; }
+                            Hint { text: "While app windows are open, the phone shows its screen sharing indicator (nothing is recorded), so it is always clear that the phone is being shown here. Stopping the sharing on the phone closes the app windows."; }
+                            if phone-indicator-status != "": Text {
                                 text: phone-indicator-status;
                                 wrap: word-wrap;
                             }

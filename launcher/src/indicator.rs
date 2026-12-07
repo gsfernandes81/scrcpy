@@ -1,5 +1,5 @@
-//! Experimental (Settings, "Phone screen sharing indicator"): the phone shows
-//! its own screen sharing indicator while app windows are open.
+//! The phone shows its own screen sharing indicator while app windows are
+//! open (always on, so that the phone always knows it is being shown here).
 //!
 //! A helper on the phone (this fork's scrcpy-server, projection_indicator
 //! option) holds a screen capture session without capturing anything, so
@@ -126,17 +126,19 @@ impl Helper {
 pub struct Indicator {
     helper: Option<Helper>,
     /// Not started again until all app windows are closed (after a stop from
-    /// the phone, or an error)
+    /// the phone)
     held: bool,
+    /// After an error: started again at this time if app windows are open
+    retry_at: Option<Instant>,
     status: String,
 }
 
+const RETRY_DELAY: Duration = Duration::from_secs(15);
 const IDLE: &str = "Shown on the phone while app windows are open";
 
 impl Indicator {
-    /// Called every second (and when the setting changes). Returns the status
-    /// to show in Settings.
-    pub fn tick(&mut self, enabled: bool, config: &Config) -> String {
+    /// Called every second. Returns the status to show in Settings.
+    pub fn tick(&mut self, config: &Config) -> String {
         if let Some(helper) = &self.helper {
             let mut ended = false;
             while let Ok(event) = helper.events.try_recv() {
@@ -144,9 +146,9 @@ impl Indicator {
                     Event::State(state) => self.status = describe(&state),
                     Event::Ended(reason) => {
                         ended = true;
-                        self.held = true;
                         match reason {
                             None => {
+                                self.held = true;
                                 // Stopped from the phone: close the app windows
                                 for pid in procs::scrcpy_windows() {
                                     procs::close_windows(pid);
@@ -154,7 +156,8 @@ impl Indicator {
                                 self.status = "Stopped on the phone: app windows closed".into();
                             }
                             Some(reason) => {
-                                self.status = format!("Could not show it on the phone: {reason}");
+                                self.retry_at = Some(Instant::now() + RETRY_DELAY);
+                                self.status = format!("Could not show it on the phone (trying again shortly): {reason}");
                             }
                         }
                     }
@@ -165,12 +168,6 @@ impl Indicator {
             }
         }
 
-        if !enabled {
-            self.stop_helper();
-            self.held = false;
-            self.status.clear();
-            return String::new();
-        }
         let windows = !procs::scrcpy_windows().is_empty();
         if !windows {
             if self.helper.is_some() {
@@ -178,7 +175,9 @@ impl Indicator {
                 self.status.clear();
             }
             self.held = false;
-        } else if self.helper.is_none() && !self.held {
+            self.retry_at = None;
+        } else if self.helper.is_none() && !self.held && self.retry_at.is_none_or(|t| Instant::now() >= t) {
+            self.retry_at = None;
             self.status = "Starting on the phone...".into();
             self.helper = Some(Helper::start(config.clone()));
         }

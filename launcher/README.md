@@ -49,14 +49,15 @@ scrcpy feel closer to Phone Link, without needing the internet:
   briefly, and is put back to sleep once the app display got a few mouse
   hover moves (otherwise it goes back to sleep too). The phone screen window
   shows the lock screen if the phone is locked: unlock it there.
-- **Phone screen sharing indicator** (experimental, off by default, in
-  Settings): while app windows (or the phone screen) are open, the phone shows
-  its own screen sharing indicator. A helper on the phone (the
+- **Phone screen sharing indicator** (always on): while app windows (or the
+  phone screen) are open, the phone shows its own screen sharing indicator, so
+  it is always clear that the phone is being shown. A helper on the phone (the
   `projection_indicator=true` server option added by this fork, run through
   adb shell, which may manage screen capture) holds a screen capture session
   without capturing anything. Stopping the sharing from the phone closes the
   app windows. The session is started again after the phone locked or another
-  app shared the screen, and never takes over another app's capture. The
+  app shared the screen (and after an error), and never takes over another
+  app's capture. The
   helper's output is in `logs\phone-indicator.log`.
 - **Encrypted connections only**: USB and wireless debugging (TLS). Legacy
   `adb tcpip` connections (unencrypted, unauthenticated) are not used.
