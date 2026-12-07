@@ -149,6 +149,15 @@ public final class WindowManager {
         }
     }
 
+    public boolean isKeyguardLocked() {
+        try {
+            return (boolean) manager.getClass().getMethod("isKeyguardLocked").invoke(manager);
+        } catch (ReflectiveOperationException e) {
+            Ln.e("Could not invoke method", e);
+            return false;
+        }
+    }
+
     public boolean isRotationFrozen(int displayId) {
         try {
             Method method = getIsDisplayRotationFrozenMethod();

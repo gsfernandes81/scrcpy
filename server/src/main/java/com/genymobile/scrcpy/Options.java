@@ -85,6 +85,7 @@ public class Options {
     private boolean listCameraSizes;
     private boolean listApps;
     private String exportAppIcons; // directory on the device (for the Windows launcher)
+    private boolean projectionIndicator; // hold a screen capture session for the phone's indicator (Glassway)
 
     // Options not used by the scrcpy client, but useful to use scrcpy-server directly
     private boolean sendDeviceMeta = true; // send device name and size
@@ -328,6 +329,10 @@ public class Options {
         return exportAppIcons;
     }
 
+    public boolean getProjectionIndicator() {
+        return projectionIndicator;
+    }
+
     public boolean getSendDeviceMeta() {
         return sendDeviceMeta;
     }
@@ -510,6 +515,9 @@ public class Options {
                     break;
                 case "list_apps":
                     options.listApps = Boolean.parseBoolean(value);
+                    break;
+                case "projection_indicator":
+                    options.projectionIndicator = Boolean.parseBoolean(value);
                     break;
                 case "export_app_icons":
                     if (!value.isEmpty()) {

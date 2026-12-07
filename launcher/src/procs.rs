@@ -66,6 +66,16 @@ pub struct Output {
     pub text: String,
 }
 
+/// Start a program with its stdin and stdout piped, stderr written to `log`
+pub fn spawn_piped(program: &Path, args: &[String], log: &Path) -> io::Result<Child> {
+    let file = std::fs::OpenOptions::new().create(true).append(true).open(log)?;
+    command(program, args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(file)
+        .spawn()
+}
+
 /// Run a program to completion, capturing stdout and stderr
 pub fn run(program: &Path, args: &[String]) -> io::Result<Output> {
     let out = command(program, args).stdin(Stdio::null()).output()?;
@@ -171,6 +181,41 @@ mod win {
         if let Some(&hwnd) = visible_windows(pid).first() {
             unsafe { SetForegroundWindow(hwnd) };
         }
+    }
+
+    pub fn close_windows(pid: u32) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+        for hwnd in visible_windows(pid) {
+            unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) };
+        }
+    }
+
+    /// (pid, parent pid) of the running processes named `exe_name`
+    pub fn processes(exe_name: &str) -> Vec<(u32, u32)> {
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+        };
+        let mut found = Vec::new();
+        unsafe {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snapshot == INVALID_HANDLE_VALUE {
+                return found;
+            }
+            let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+            entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+            let mut ok = Process32FirstW(snapshot, &mut entry) != 0;
+            while ok {
+                let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+                let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
+                if name.eq_ignore_ascii_case(exe_name) {
+                    found.push((entry.th32ProcessID, entry.th32ParentProcessID));
+                }
+                ok = Process32NextW(snapshot, &mut entry) != 0;
+            }
+            CloseHandle(snapshot);
+        }
+        found
     }
 
     pub fn outer_position_for_client(x: i32, y: i32) -> (i32, i32) {
@@ -282,6 +327,32 @@ pub fn client_origin(hwnd: isize) -> Option<(i32, i32)> {
 pub fn client_origin(_hwnd: isize) -> Option<(i32, i32)> {
     None
 }
+
+/// scrcpy processes showing a window (app windows and the phone screen),
+/// leaving out the ones started by this process (call audio)
+#[cfg(windows)]
+pub fn scrcpy_windows() -> Vec<u32> {
+    let own = std::process::id();
+    win::processes("scrcpy.exe")
+        .into_iter()
+        .filter(|&(pid, parent)| parent != own && has_visible_window(pid))
+        .map(|(pid, _)| pid)
+        .collect()
+}
+
+#[cfg(not(windows))]
+pub fn scrcpy_windows() -> Vec<u32> {
+    Vec::new()
+}
+
+/// Ask the windows of process `pid` to close
+#[cfg(windows)]
+pub fn close_windows(pid: u32) {
+    win::close_windows(pid);
+}
+
+#[cfg(not(windows))]
+pub fn close_windows(_pid: u32) {}
 
 #[cfg(windows)]
 fn has_visible_window(pid: u32) -> bool {
