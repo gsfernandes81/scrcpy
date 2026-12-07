@@ -213,9 +213,6 @@ fn launch_connected(
                 format!("--window-title={}", config.phone_name),
                 format!("--window-width={}", g.width),
                 format!("--window-height={}", g.height),
-                // As before (when it got the app window options): the phone
-                // keeps its sound, and call audio has its own window
-                "--no-audio".into(),
             ]);
         }
     }
