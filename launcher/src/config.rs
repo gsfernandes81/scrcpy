@@ -29,7 +29,7 @@ impl Default for Config {
             phone_name: "Phone".into(),
             device_id: String::new(),
             dpi: default_dpi(),
-            app_args: "--no-audio".into(),
+            app_args: String::new(),
             mic_source: String::new(),
             call_args: "--no-video --audio-source=playback".into(),
             bluetooth_off_during_calls: true,
